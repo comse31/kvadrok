@@ -22,6 +22,7 @@ max_count = 2048
 [html5]
 scale_mode = fit
 show_fullscreen_button = 1
+splash_image = /main/title.png
 
 [android]
 input_method = HiddenInputField
