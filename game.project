@@ -27,6 +27,9 @@ splash_image = /main/title.png
 [android]
 input_method = HiddenInputField
 package = com.comse31.kvadrok
+version_code = 1
+min_sdk_version = 23
+target_sdk_version = 34
 icons = /icons/icon_36x36.png,/icons/icon_48x48.png,/icons/icon_72x72.png,/icons/icon_96x96.png,/icons/icon_144x144.png,/icons/icon_192x192.png
 app_icon_36x36 = /icons/icon_36x36.png
 app_icon_48x48 = /icons/icon_48x48.png

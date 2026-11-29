@@ -116,8 +116,9 @@ K кубиков»** — сколько кубиков уже убрано с п
 
 ## Android-дистрибутив
 
-Игра распространяется двумя способами: как веб-страница (HTML5, `wasm-web`) и как
-**APK для Android**. Обе сборки делает один и тот же workflow
+Игра распространяется тремя способами: как веб-страница (HTML5, `wasm-web`),
+как **APK для Android** и как **мини-приложение RuStore** (тот же APK,
+загружаемый в консоль RuStore). Все сборки делает один и тот же workflow
 [`deploy-master.yml`](.github/workflows/deploy-master.yml).
 
 - Внизу экрана HTML5-версии, в одном ряду с кнопками **Fullscreen** и
@@ -131,6 +132,9 @@ K кубиков»** — сколько кубиков уже убрано с п
 - APK отдаёт `nginx` по адресу `/download/kvadrok.apk` с MIME
   `application/vnd.android.package-archive`, `Content-Disposition: attachment`
   и без кэша (по этому адресу после каждого релиза лежит новая сборка).
+- Готовый подписанный APK публикуется артефактом workflow
+  **`kvadrok-apk-rustore`**, чтобы его можно было скачать и загрузить в консоль
+  RuStore (`https://console.rustore.ru/`).
 
 Сборка APK выполняется `bob` уже после сборки HTML5-бандла и кладётся внутрь
 веб-бандла (`dist/web/kvadrok/download/kvadrok.apk`), поэтому попадает в образ

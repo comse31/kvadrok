@@ -266,6 +266,17 @@ jobs:
           cp dist/android/kvadrok/kvadrok.apk dist/web/kvadrok/download/kvadrok.apk
           ls -lh dist/web/kvadrok/download/kvadrok.apk
 
+      - name: Артефакт APK для RuStore
+        # Готовый подписанный APK публикуется как артефакт workflow, чтобы его
+        # можно было скачать и загрузить в консоль RuStore (console.rustore.ru).
+        # versionCode (android.version_code в game.project) увеличивать на 1
+        # перед каждым обновлением, иначе RuStore отклонит загрузку.
+        uses: actions/upload-artifact@v4
+        with:
+          name: kvadrok-apk-rustore
+          path: dist/android/kvadrok/kvadrok.apk
+          if-no-files-found: error
+
       - name: Подстановка версии игры в index.html
         # Рядом с бейджем «Made with Defold» показываем версию игры и номер
         # сборки:
