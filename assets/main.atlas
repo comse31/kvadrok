@@ -1,6 +1,33 @@
 images {
   image: "/assets/white.png"
 }
+images {
+  image: "/assets/cell_cyan.png"
+}
+images {
+  image: "/assets/cell_yellow.png"
+}
+images {
+  image: "/assets/cell_violet.png"
+}
+images {
+  image: "/assets/cell_green.png"
+}
+images {
+  image: "/assets/cell_red.png"
+}
+images {
+  image: "/assets/cell_blue.png"
+}
+images {
+  image: "/assets/cell_orange.png"
+}
+images {
+  image: "/assets/cell_gold.png"
+}
+images {
+  image: "/assets/cell_silver.png"
+}
 margin: 0
 extrude_borders: 0
 inner_padding: 0
