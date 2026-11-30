@@ -140,6 +140,139 @@ K кубиков»** — сколько кубиков уже убрано с п
 веб-бандла (`dist/web/kvadrok/download/kvadrok.apk`), поэтому попадает в образ
 nginx без отдельного тома.
 
+## MAX Mini Apps
+
+Игра работает и как **мини-приложение мессенджера MAX**: тот же
+HTML5-бандл открывается во фрейме MAX, а интеграция с `WebApp SDK`
+включается автоматически.
+
+### Как это устроено
+
+| Файл | Роль |
+| --- | --- |
+| [`web/engine_template.html`](web/engine_template.html) | Кастомный HTML-шаблон Defold. Подключает `WebApp SDK`, содержит мост `window.KvadrokMAX` и CSS-режим `.max-mini-app`. Подключается через `htmlfile` в `game.project`. |
+| [`main/max_app.lua`](main/max_app.lua) | Lua-обёртка над мостом: `pollable()`, `init()`, `ready()`, `haptic()`, `set_closing_confirmation()`, `close()`, `open_link()`. Вне браузера все вызовы — no-op. |
+| [`main/game.gui_script`](main/game.gui_script) | Жизненный цикл: `init()` вызывает `max_app.init()`, `update()` опрашивает мост 10 раз в секунду, `game_over()` снимает подтверждение закрытия, тактильная отдача на ключевых событиях. |
+| [`tools/max-embed-test.html`](tools/max-embed-test.html) | Локальная эмуляция контейнера MAX: iframe с `#WebAppData=...` в hash. |
+| [`docker/nginx.conf`](docker/nginx.conf) | CSP с `frame-ancestors` для доменов MAX, без `X-Frame-Options`, `charset utf-8`. |
+
+### Что делает игра в мини-приложении
+
+- **`WebApp.ready()`** — сообщает мессенджеру, что игра готова; вызывается
+  мостом при инициализации и повторно после первого отрисованного кадра.
+- **Портретная ориентация** — `lockOrientation("portrait")`: поле и HUD
+  рассчитаны на соотношение 420 × 800.
+- **`disableVerticalSwipes()`** — иначе вертикальный жест при перетаскивании
+  фигуры сворачивал бы мини-приложение прямо во время хода.
+- **Нативная кнопка «назад»** — `BackButton.show()` + `onClick`. Нажатие
+  приходит в игру событием `back` и закрывает мини-приложение через
+  `WebApp.close()`, сохраняя прогресс.
+- **Подтверждение закрытия** — `enableClosingConfirmation()` включено, пока
+  идёт партия, и снимается на табличке окончания: случайный свайп не может
+  оборвать ход.
+- **Safe-area** — контейнер получает `padding: env(safe-area-inset-*)`, поэтому
+  шапка и шторка MAX не перекрывают HUD и игровое поле.
+- **Системная тема** — `prefers-color-scheme` применяется автоматически, но
+  только если игрок ещё не выбирал тему кнопкой: явный выбор сохраняется
+  в прогрессе и всегда важнее системного.
+- **Тактильная отдача** — `HapticFeedback` на постановке фигуры (`medium`),
+  собранной линии (`heavy`), переключении темы (`selection`) и окончании
+  партии (`success`/`error`).
+- **Внешние ссылки** — клики по `http(s)`-ссылкам в мини-приложении уходят
+  в `WebApp.openLink()`, иначе страница пыталась бы открыться внутри фрейма.
+- **Скрытие десктопных элементов** — кнопка Fullscreen, бейдж Defold, ссылка
+  и плашка Android скрываются классом `.max-mini-app`.
+
+### Определение мини-приложения
+
+Мост считает игру мини-приложением, если страница во фрейме и в `location.hash`
+есть `WebAppData` или `WebAppPlatform` — так MAX открывает мини-приложения.
+В обычном браузере этих параметров нет, поэтому `KvadrokMAX.isAvailable()`
+возвращает `0`, а `WebApp SDK` вообще не загружается.
+
+### Обмен Lua ↔ JS
+
+`WebApp SDK` лежит на `st.max.ru`, который не отдаёт CORS-заголовки, поэтому
+подключать его статическим `<script>` нельзя: в обычном браузере это даёт
+ошибку в консоли. Мост подгружает SDK динамически и только при наличии
+признаков мини-приложения.
+
+Из Defold доступен только `html5.run`, поэтому обмен односторонний по
+инициативе игры:
+
+- **Lua → JS** — вызовы `window.KvadrokMAX.*`, каждый возвращает строку;
+- **JS → Lua** — очередь событий, которую забирает `KvadrokMAX.poll()`
+  в компактном текстовом виде (JSON разбирать в Lua пришлось бы самописным
+  парсером):
+
+  ```
+  init:light
+  resize:412:915:47:34:0:0
+  back
+  ```
+
+  Поля `resize` — ширина, высота и отступы safe-area (top/bottom/left/right).
+
+### CSP и встраивание
+
+`docker/nginx.conf` отдаёт:
+
+```
+Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'
+  'unsafe-eval' https://st.max.ru https://*.max.ru; style-src 'self' 'unsafe-inline';
+  img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self';
+  frame-ancestors 'self' https://*.max.ru https://max.ru https://*.oneme.ru https://oneme.ru;
+```
+
+`X-Frame-Options` **не выставляется вовсе**: при одновременном присутствии
+этого заголовка и `frame-ancestors` браузер применяет оба ограничения, и
+`DENY`/`SAMEORIGIN` сломал бы мини-приложение.
+
+`add_header` в `location` отменяет наследование заголовков `server`-уровня,
+поэтому CSP повторяется в каждом `location`, где есть свои `add_header`.
+
+### Локальная проверка мини-приложения
+
+```bash
+# 1. Сборка HTML5-бандла через Defold API (порт и токен берутся
+#    из .internal/editor.port и .internal/editor.token)
+py -3 tools/build_web.py
+
+# 2. Контейнер nginx
+docker build -f docker/Dockerfile -t kvadrok-web:max .
+docker run -d --rm --name kvadrok-max-test -p 8099:80 kvadrok-web:max
+
+# 3. Страница-обёртка, имитирующая фрейм MAX
+powershell -NoProfile -Command "(Get-Content -Raw tools/max-embed-test.html) -replace 'src=\"\.\./#', 'src=\"/#' | Set-Content -Encoding UTF8 dist/web/kvadrok/max-embed-test.html"
+docker cp dist/web/kvadrok/max-embed-test.html kvadrok-max-test:/usr/share/nginx/html/max-embed-test.html
+# открыть http://localhost:8099/max-embed-test.html
+```
+
+В консоли браузера должно появиться `WebApp готово к работе` — это `ready()`
+от SDK. Десктопные кнопки в мини-приложении скрыты, тема берётся из
+`prefers-color-scheme`.
+
+### Публикация в MAX
+
+1. Собрать и развернуть HTML5-бандл (workflow `deploy-master.yml`).
+2. Убедиться, что адрес игры доступен по **HTTPS**: MAX открывает
+   мини-приложения только по защищённому протоколу.
+3. В консоли разработчика MAX (`https://dev.max.ru/`) создать бота и указать
+   URL мини-приложения — адрес опубликованного бандла.
+4. Проверить `ready()`, safe-area и кнопку «назад» на реальном устройстве:
+   в эмуляторе iframe нет нативной шапки и жестов мессенджера.
+
+### Ограничения и особенности
+
+- **Canvas не стилизуется**: движок при `scale_mode=fit` сам задаёт размеры
+  `canvas` и по ним пересчитывает координаты касаний. Правки `width`/`height`/
+  `object-fit` ломают соответствие точки касания и картинки.
+- **Опрос моста — 10 раз в секунду**: `html5.run` синхронный, а очередь
+  событий нужна и до загрузки SDK, иначе игра пропустила бы `init`.
+- **No-op вне браузера**: на Android и десктопе `main/max_app.lua` не делает
+  ничего (нет модуля `html5`), поэтому код игры остаётся общим для всех
+  платформ.
+
 ### Почему APK только для arm64
 
 `bob` собирает Android-бандл из движков, упакованных **внутри `bob.jar`**. В

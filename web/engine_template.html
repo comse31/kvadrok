@@ -1,0 +1,618 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+	<meta charset="utf-8">
+	<meta http-equiv="X-UA-Compatible" content="IE=edge,chrome=1">
+	<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=0, minimal-ui, shrink-to-fit=no, viewport-fit=cover">
+	<meta name="apple-mobile-web-app-capable" content="yes">
+	<meta name="mobile-web-app-capable" content="yes">
+	<meta name="theme-color" content="#0b0f16">
+	<!-- The above 5 meta tags *must* come first in the head; any other head content must come *after* these tags -->
+
+	<!--
+	  Раннее определение запуска внутри MAX (мини-приложение открывается во
+	  фрейме с init-данными в hash). Класс max-mini-app ставится до отрисовки,
+	  чтобы не было мигания десктопных элементов (кнопка Fullscreen, бейдж,
+	  ссылка на Android).
+	-->
+	<script>
+		(function () {
+			try {
+				var h = window.location.hash || "";
+				var s = window.location.search || "";
+				if (h.indexOf("WebAppData") >= 0 || s.indexOf("WebAppData") >= 0 ||
+					h.indexOf("WebAppPlatform") >= 0 || s.indexOf("WebAppPlatform") >= 0) {
+					document.documentElement.className += " max-mini-app";
+				}
+			} catch (e) {}
+		})();
+	</script>
+
+	<link rel="preload" as="fetch" crossorigin href="archive/archive_files.json">
+
+	<link rel="preload" as="fetch" crossorigin href="{{project.title}}_wasm.js">
+	<link rel="preload" as="fetch" crossorigin href="{{project.title}}.wasm">
+
+	<title>{{project.title}} {{project.version}}</title>
+	<style type='text/css'>
+	/* Disable user selection to avoid strange bug in Chrome on Windows:
+	* Selecting a text outside the canvas, then clicking+draging would
+	* drag the selected text but block mouse down/up events to the engine.
+	*/
+	html, body {
+		height: 100%;
+	}
+
+	body {
+
+		position: fixed; /* Prevent overscroll */
+
+		margin:0;
+		padding:0;
+	}
+
+	.canvas-app-container {
+		width: 100%;
+		height: 100%;
+		position: absolute;
+		align-items: center;
+		justify-content: center;
+		overflow: hidden;
+	}
+
+	.canvas-app-container:-webkit-full-screen {
+		/* Auto width and height in Safari/Chrome fullscreen. */
+		width: auto;
+		height: auto;
+	}
+
+	#canvas {
+		outline: none;
+		border: 0;
+		width: 100%;
+		vertical-align: bottom;
+	}
+
+	#canvas-container {
+		position: relative;
+	}
+
+	canvas:focus, canvas:active {
+		outline: none;
+		border: 0;
+		ie-dummy: expression(this.hideFocus=true);
+		-moz-outline-style: none;
+	}
+
+	body, div {
+		-webkit-tap-highlight-color: rgba(0,0,0,0);
+		-webkit-touch-callout: none;
+		-webkit-user-select: none;
+		-khtml-user-select: none;
+		-moz-user-select: none;
+		-ms-user-select: none;
+		user-select: none;
+	}
+
+		.canvas-app-progress {
+		position: absolute;
+		background-color: #d1dbeb;
+		height: 6px;
+		margin-top: -6px;
+		width: 100%;
+	}
+
+	.canvas-app-progress-bar {
+		font-size: 12px;
+		height: 6px;
+		color: rgb(255, 255, 255);
+		background-color: #1a72eb;
+		text-align: center;
+		line-height: 20px;
+		transition: transform 1s ease;
+		transform-origin: left;
+		transform: scaleX(1.0);
+	}
+
+	.button {
+		background-image: url("data:image/svg+xml,%3C!DOCTYPE svg PUBLIC '-//W3C//DTD SVG 1.1//EN' 'http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd'%3E%3Csvg xmlns='http://www.w3.org/2000/svg' baseProfile='full' width='16' height='16' viewBox='0 0 16 16' version='1.1' xml:space='preserve'%3E%3Ctitle%3Eic-16-fullscreen%3C/title%3E%3Cg id='ic-16-fullscreen' stroke='none' stroke-width='1' fill='none' fill-rule='evenodd'%3E%3Cpath d='M3,11.5 C3,11.776 3.224,12 3.5,12 L12.5,12 C12.776,12 13,11.776 13,11.5 L13,4.5 C13,4.224 12.776,4 12.5,4 L3.5,4 C3.224,4 3,4.224 3,4.5 L3,11.5 Z M14,11 L14,13 L12,13 C11.724,13 11.5,13.224 11.5,13.5 C11.5,13.776 11.724,14 12,14 L14.5,14 C14.776,14 15,13.776 15,13.5 L15,11 C15,10.724 14.776,10.5 14.5,10.5 C14.224,10.5 14,10.724 14,11 Z M12,2 C11.724,2 11.5,2.224 11.5,2.5 C11.5,2.776 11.724,3 12,3 L14,3 L14,5 C14,5.276 14.224,5.5 14.5,5.5 C14.776,5.5 15,5.276 15,5 L15,2.5 C15,2.224 14.776,2 14.5,2 L12,2 Z M2,13 L2,11 C2,10.724 1.776,10.5 1.5,10.5 C1.224,10.5 1,10.724 1,11 L1,13.5 C1,13.776 1.224,14 1.5,14 L4,14 C4.276,14 4.5,13.776 4.5,13.5 C4.5,13.224 4.276,13 4,13 L2,13 Z M1,2.5 C1,2.224 1.224,2 1.5,2 L4,2 C4.276,2 4.5,2.224 4.5,2.5 C4.5,2.776 4.276,3 4,3 L2,3 L2,5 C2,5.276 1.776,5.5 1.5,5.5 C1.224,5.5 1,5.276 1,5 L1,2.5 Z ' id='fill_1' fill='%23006fff'%3E%3C/path%3E%3C/g%3E%3C/svg%3E");
+		background-repeat: no-repeat;
+		border-color: transparent;
+		float: left;
+		color: #006fff;
+		padding-left: 50%;
+		padding: 0px 0px 0px 20px;
+		cursor:pointer;
+		background-position: left bottom;
+		margin-left: 2px;
+	}
+	.link {
+		text-align: right;
+		color: #4e5258;
+		margin-right: 2px;
+	}
+	a {
+		font-weight: 600;
+		color: #006fff;
+		text-decoration: none;
+	}
+	.link, .button {
+		font-family: sans-serif;
+		font-size: 14px;
+		font-weight: normal;
+		font-style: normal;
+		font-stretch: normal;
+		line-height: normal;
+		letter-spacing: 0px;
+		padding-top: 12px;
+	}
+
+	.buttons-background {
+		background-color: #ffffff;
+		width: 100%;
+		height: 42px;
+	}
+
+	body {
+		background-color: #ffffff;
+	}
+
+	.canvas-app-container {
+		background: rgba(250,252,255,1);
+		background: -moz-linear-gradient(-45deg, rgba(250,252,255,1) 0%, rgba(250,252,255,1) 50%, rgba(245,249,255,1) 50%, rgba(245,249,255,1) 100%);
+		background: -webkit-gradient(left top, right bottom, color-stop(0%, rgba(250,252,255,1)), color-stop(50%, rgba(250,252,255,1)), color-stop(50%, rgba(245,249,255,1)), color-stop(100%, rgba(245,249,255,1)));
+		background: -webkit-linear-gradient(-45deg, rgba(250,252,255,1) 0%, rgba(250,252,255,1) 50%, rgba(245,249,255,1) 50%, rgba(245,249,255,1) 100%);
+		background: -o-linear-gradient(-45deg, rgba(250,252,255,1) 0%, rgba(250,252,255,1) 50%, rgba(245,249,255,1) 50%, rgba(245,249,255,1) 100%);
+		background: -ms-linear-gradient(-45deg, rgba(250,252,255,1) 0%, rgba(250,252,255,1) 50%, rgba(245,249,255,1) 50%, rgba(245,249,255,1) 100%);
+		background: linear-gradient(135deg, rgba(250,252,255,1) 0%, rgba(250,252,255,1) 50%, rgba(245,249,255,1) 50%, rgba(245,249,255,1) 100%);
+		filter: progid:DXImageTransform.Microsoft.gradient( startColorstr='#fafcff', endColorstr='#f5f9ff', GradientType=1 );
+	}
+
+	.canvas-app-canvas {
+		background-repeat: no-repeat;
+		background-position: center center;
+		background-size: contain;
+		{{#DEFOLD_SPLASH_IMAGE}}
+		background-image: url("{{{DEFOLD_SPLASH_IMAGE}}}");
+		{{/DEFOLD_SPLASH_IMAGE}}
+	}
+
+	/*
+	  Режим мини-приложения MAX: движок занимает всю видимую область, а
+	  нативные элементы MAX (шапка, шторка, системные жесты) учитываются
+	  через safe-area. Десктопные кнопки скрываются — в мини-приложении
+	  полноэкранный режим и бейдж не нужны.
+	*/
+	html.max-mini-app,
+	html.max-mini-app body {
+		background-color: #0b0f16;
+		overscroll-behavior: none;
+	}
+
+	html.max-mini-app .buttons-background,
+	html.max-mini-app .android-download,
+	html.max-mini-app .android-prompt {
+		display: none !important;
+	}
+
+	/*
+	  ВАЖНО: сам #canvas в мини-приложении НЕ стилизуем (никаких width/height/
+	  object-fit). Движок при scale_mode=fit сам задаёт размеры canvas по
+	  размеру родителя и по ним же пересчитывает координаты касаний. Любая
+	  правка ширины/высоты или object-fit ломает соответствие точки касания
+	  и картинки (деталь «не слушается» пальца).
+	  Поэтому подстраиваем только контейнер: он занимает всю видимую область
+	  минус safe-area, а движок вписывает игру внутрь него.
+	*/
+	html.max-mini-app .canvas-app-container {
+		position: fixed;
+		top: 0;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		width: auto;
+		height: auto;
+		padding-top: env(safe-area-inset-top, 0px);
+		padding-right: env(safe-area-inset-right, 0px);
+		padding-bottom: env(safe-area-inset-bottom, 0px);
+		padding-left: env(safe-area-inset-left, 0px);
+		box-sizing: border-box;
+		background: #0b0f16;
+		touch-action: none;
+	}
+	</style>
+</head>
+
+<body>
+
+	<div id="app-container" class="canvas-app-container">
+		<div id="running-from-file-warning" style="display: none; margin: 3em;">
+			<h1>Running from local file ⚠️</h1>
+			<p>It seems like you have opened this file by double-clicking on it. In order to test your build in a browser <b>you need to load this file from a web server</b>. You can either upload this file and the rest of the files from a Defold HTML5 bundle to a web hosting service OR host them using a local web server on your home network.</p>
+			<p><a href="https://defold.com/manuals/html5/#testing-html5-build" target="_blank">Learn more about running a local web server in the Defold HTML5 manual</a>.</p>
+		</div>
+		<div id="webgl-not-supported" style="display: none; margin: 3em;">
+			<h1>WebGL not supported ⚠️</h1>
+			<p>WebGL is not supported by your browser - visit <a href="https://get.webgl.org/">https://get.webgl.org/</a> to learn more.</p>
+		</div>
+		<div id="canvas-container" class="canvas-app-canvas-container">
+			<canvas id="canvas" class="canvas-app-canvas" tabindex="1" width="{{display.width}}" height="{{display.height}}"></canvas>
+		</div>
+		<div class="buttons-background">
+			<div class="button" onclick="Module.toggleFullscreen();">Fullscreen</div>
+			<div class="link">Made with <a href="https://defold.com/" target="_blank">Defold</a></div>
+		</div>
+	</div>
+
+	<!--
+	  Мост Lua <-> MAX WebApp SDK.
+	  JS -> Lua: события складываются в очередь, Lua забирает их через
+	  KvadrokMAX.poll() (html5.run вызывается из main/max_app.lua).
+	  Lua -> JS: команды KvadrokMAX.* вызываются тем же html5.run.
+
+	  Сам SDK подключается ДИНАМИЧЕСКИ и только когда страница действительно
+	  открыта как мини-приложение MAX: st.max.ru не отдаёт CORS-заголовки,
+	  поэтому статичный <script> в обычном браузере даёт ошибку в консоли.
+	-->
+	<script id="max-bridge" type="text/javascript">
+		(function () {
+			var SDK_URL = "https://st.max.ru/js/max-web-app.js";
+			var api = window.WebApp || null;
+			var events = [];
+			var state = {
+				available: false,
+				closing: false,
+				inited: false,
+				candidate: false,
+				sdkLoading: false,
+				sdkCallbacks: [],
+				lastViewport: ""
+			};
+
+			function parseHashParam(name) {
+				try {
+					var raw = (window.location.hash || "").replace(/^#/, "");
+					if (raw.indexOf(name + "=") < 0) return null;
+					var pairs = raw.split("&");
+					for (var i = 0; i < pairs.length; i++) {
+						var kv = pairs[i].split("=");
+						if (kv[0] === name) return decodeURIComponent(kv[1] || "");
+					}
+				} catch (e) {}
+				return null;
+			}
+
+			function isIframe() {
+				try {
+					return window.self !== window.top;
+				} catch (e) {
+					return true;
+				}
+			}
+
+			// Признак того, что страницу открыли как мини-приложение MAX: во
+			// фрейме мессенджера в hash приходят init-данные WebAppData /
+			// WebAppPlatform. В обычном браузере и при прямом заходе их нет.
+			function isMiniAppContext() {
+				if (!isIframe()) return false;
+				if (parseHashParam("WebAppData") !== null) return true;
+				if (parseHashParam("WebAppPlatform") !== null) return true;
+				return false;
+			}
+
+			// Доступен ли SDK: либо он уже загружен (WebView-мост MAX), либо
+			// есть init-данные, по которым SDK можно догрузить.
+			function detect() {
+				if (api) {
+					try {
+						if (api.initData || api.platform) return true;
+					} catch (e) {}
+				}
+				return isMiniAppContext();
+			}
+
+			// Подключает SDK динамически. Резолвится всегда (успех или нет),
+			// поэтому вызывающий код не зависит от наличия сети.
+			function ensureSdk(callback) {
+				if (api) {
+					if (callback) callback(true);
+					return;
+				}
+				if (!isMiniAppContext()) {
+					if (callback) callback(false);
+					return;
+				}
+				if (callback) state.sdkCallbacks.push(callback);
+				if (state.sdkLoading) return;
+				state.sdkLoading = true;
+
+				var script = document.createElement("script");
+				script.src = SDK_URL;
+				script.async = true;
+				script.onload = function () {
+					api = window.WebApp || null;
+					state.sdkLoading = false;
+					var callbacks = state.sdkCallbacks;
+					state.sdkCallbacks = [];
+					for (var i = 0; i < callbacks.length; i++) {
+						try { callbacks[i](!!api); } catch (e) {}
+					}
+				};
+				script.onerror = function () {
+					state.sdkLoading = false;
+					var callbacks = state.sdkCallbacks;
+					state.sdkCallbacks = [];
+					for (var i = 0; i < callbacks.length; i++) {
+						try { callbacks[i](false); } catch (e) {}
+					}
+				};
+				(document.head || document.documentElement).appendChild(script);
+			}
+
+			function push(event) {
+				if (events.length > 64) events.shift();
+				events.push(event);
+			}
+
+			// Значения safe-area читаются с измерительной прокладки: env()
+			// доступен только в CSS, а не в JS. Прокладка не видна и не в потоке.
+			var safeProbe = null;
+
+			function readSafeArea() {
+				var out = { top: 0, bottom: 0, left: 0, right: 0 };
+				try {
+					if (!safeProbe) {
+						safeProbe = document.createElement("div");
+						safeProbe.style.cssText =
+							"position:fixed;visibility:hidden;pointer-events:none;" +
+							"top:0;left:0;width:0;height:0;" +
+							"padding-top:env(safe-area-inset-top,0px);" +
+							"padding-bottom:env(safe-area-inset-bottom,0px);" +
+							"padding-left:env(safe-area-inset-left,0px);" +
+							"padding-right:env(safe-area-inset-right,0px);";
+						document.body.appendChild(safeProbe);
+					}
+					var cs = getComputedStyle(safeProbe);
+					out.top = parseFloat(cs.paddingTop) || 0;
+					out.bottom = parseFloat(cs.paddingBottom) || 0;
+					out.left = parseFloat(cs.paddingLeft) || 0;
+					out.right = parseFloat(cs.paddingRight) || 0;
+				} catch (e) {}
+				return out;
+			}
+
+			// Видимая область: visualViewport точнее innerHeight на мобильных,
+			// где адресная строка и шторка MAX меняют высоту.
+			function viewportSnapshot() {
+				var vv = window.visualViewport;
+				var w = (vv && vv.width) || window.innerWidth || 0;
+				var h = (vv && vv.height) || window.innerHeight || 0;
+				var safe = readSafeArea();
+				return {
+					w: Math.round(w),
+					h: Math.round(h),
+					top: Math.round(safe.top),
+					bottom: Math.round(safe.bottom),
+					left: Math.round(safe.left),
+					right: Math.round(safe.right)
+				};
+			}
+
+			function onViewportChanged() {
+				var snap = viewportSnapshot();
+				var key = snap.w + "x" + snap.h + ":" + snap.top + ":" + snap.bottom;
+				if (key === state.lastViewport) return;
+				state.lastViewport = key;
+				snap.type = "resize";
+				push(snap);
+			}
+
+			function systemTheme() {
+				try {
+					if (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) {
+						return "light";
+					}
+				} catch (e) {}
+				return "dark";
+			}
+
+			var bridge = {
+				// Все методы возвращают строку: html5.run отдаёт результат строкой.
+				isAvailable: function () {
+					return state.available ? "1" : "0";
+				},
+
+				init: function () {
+					// Повторный init (игра подтверждает готовность после первого
+					// кадра) не должен заново подписываться на события.
+					if (state.inited) return state.available ? "1" : "0";
+
+					state.available = detect();
+					state.inited = true;
+					if (!state.available) return "0";
+
+					try {
+						document.documentElement.className += " max-mini-app";
+					} catch (e) {}
+
+					// Событие init идёт первым: игра по нему узнаёт тему системы
+					// до того, как начнёт разбирать изменения размера.
+					state.lastViewport = "";
+
+					window.addEventListener("resize", onViewportChanged);
+					window.addEventListener("orientationchange", onViewportChanged);
+					if (window.visualViewport) {
+						window.visualViewport.addEventListener("resize", onViewportChanged);
+					}
+
+					// SDK может быть ещё не загружен (динамическая подгрузка):
+					// всё, что требует WebApp, делаем в колбэке, а событие init
+					// для игры отправляем сразу — тема и размер от SDK не зависят.
+					push({ type: "init", theme: systemTheme() });
+					onViewportChanged();
+
+					ensureSdk(function (ok) {
+						if (!ok || !api) return;
+						try { api.ready(); } catch (e) {}
+						// Портретная ориентация: поле и HUD рассчитаны на 420x800.
+						try { api.lockOrientation("portrait"); } catch (e) {}
+						// Игра тянет фигуру вверх/вниз — вертикальные свайпы MAX
+						// иначе сворачивают мини-приложение прямо во время хода.
+						try { api.disableVerticalSwipes(); } catch (e) {}
+						// Кнопка «назад»: событие придёт в очередь, решение
+						// принимает игра (подтверждение выхода из партии).
+						try {
+							if (api.BackButton) {
+								api.BackButton.onClick(function () {
+									push({ type: "back" });
+								});
+								api.BackButton.show();
+							}
+						} catch (e) {}
+						// Подтверждение закрытия, запрошенное до загрузки SDK,
+						// применяем только теперь.
+						if (state.closing) {
+							try { api.enableClosingConfirmation(); } catch (e) {}
+						}
+					});
+
+					return "1";
+				},
+
+				// Очередь событий в простом текстовом виде: события разделены
+				// точкой с запятой, поля — двоеточием. JSON не используется
+				// намеренно: разбирать его в Lua пришлось бы самописным
+				// парсером, а формат здесь фиксированный и плоский.
+				//   init:<тема>            — мини-приложение инициализировано
+				//   resize:<w>:<h>:<t>:<b>:<l>:<r> — изменилась видимая область
+				//   back                   — нажата нативная кнопка «назад»
+				poll: function () {
+					if (!state.inited) return "";
+					var parts = [];
+					for (var i = 0; i < events.length; i++) {
+						var ev = events[i];
+						if (ev.type === "init") {
+							parts.push("init:" + ev.theme);
+						} else if (ev.type === "resize") {
+							parts.push("resize:" + ev.w + ":" + ev.h + ":" +
+								ev.top + ":" + ev.bottom + ":" + ev.left + ":" + ev.right);
+						} else if (ev.type === "back") {
+							parts.push("back");
+						}
+					}
+					events.length = 0;
+					return parts.join(";");
+				},
+
+				haptic: function (kind) {
+					if (!state.available || !api || !api.HapticFeedback) return "0";
+					try {
+						var style = kind || "light";
+						if (style === "success" || style === "warning" || style === "error") {
+							api.HapticFeedback.notificationOccurred(style);
+						} else if (style === "selection") {
+							api.HapticFeedback.selectionChanged();
+						} else {
+							api.HapticFeedback.impactOccurred(style);
+						}
+					} catch (e) {
+						return "0";
+					}
+					return "1";
+				},
+
+				setClosingConfirmation: function (enabled) {
+					state.closing = !!enabled;
+					if (!state.available || !api) return "0";
+					try {
+						if (state.closing) {
+							api.enableClosingConfirmation();
+						} else {
+							api.disableClosingConfirmation();
+						}
+					} catch (e) {
+						return "0";
+					}
+					return "1";
+				},
+
+				close: function () {
+					if (!state.available || !api) return "0";
+					try {
+						api.close();
+					} catch (e) {
+						return "0";
+					}
+					return "1";
+				},
+
+				// Внешние ссылки в мини-приложении открываются средствами MAX,
+				// иначе они пытаются загрузиться прямо внутри фрейма.
+				openLink: function (url) {
+					if (!url) return "0";
+					if (state.available && api) {
+						try {
+							api.openLink(url);
+							return "1";
+						} catch (e) {}
+					}
+					try {
+						window.open(url, "_blank");
+					} catch (e) {}
+					return "1";
+				},
+
+				systemTheme: function () {
+					return systemTheme();
+				},
+
+				viewport: function () {
+					var snap = viewportSnapshot();
+					return snap.w + "x" + snap.h;
+				}
+			};
+
+			window.KvadrokMAX = bridge;
+
+			// Перехват кликов по внешним ссылкам (бейдж, «скачать для Android»,
+			// ссылки в предупреждениях) — в MAX они должны уходить в openLink.
+			document.addEventListener("click", function (ev) {
+				if (!state.available) return;
+				var el = ev.target;
+				while (el && el.tagName !== "A") el = el.parentElement;
+				if (!el) return;
+				var href = el.getAttribute("href") || "";
+				if (!href || href.charAt(0) === "#") return;
+				if (href.indexOf("http://") !== 0 && href.indexOf("https://") !== 0) return;
+				ev.preventDefault();
+				bridge.openLink(href);
+			}, true);
+		})();
+	</script>
+
+	<!-- -->
+	<script>
+		// Fallback to make sure globalThis is available when running in an old
+		// browser (available from Chome 71)
+		// https://github.com/defold/defold/issues/10503
+		if (typeof globalThis === 'undefined') {
+			window.globalThis = window;
+		}
+	</script>
+	<script id='engine-loader' type='text/javascript' src="dmloader.js"></script>
+	<script id='engine-setup' type='text/javascript'>
+		// From here you can configure game startup parameters via the CUSTOM_PARAMETERS object,
+		// override ProgressView to create your own loader. See dmloader.js for more details.
+	</script>
+	<script id='engine-start' type='text/javascript'>
+		var runningFromFileWarning = document.getElementById("running-from-file-warning");
+		if (window.location.href.startsWith("file://")) {
+			runningFromFileWarning.style.display = "block";
+		}
+		else {
+			EngineLoader.load("canvas", "{{project.title}}");
+			runningFromFileWarning.parentNode.removeChild(runningFromFileWarning);
+		}
+	</script>
+</body>
+</html>

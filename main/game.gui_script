@@ -1,6 +1,9 @@
 local game = require("main.game")
 local progress = require("main.progress")
 local tiles = require("main.cell_tiles")
+-- Интеграция с MAX Mini Apps: ready(), нативная кнопка «назад», тактильная
+-- отдача, подтверждение закрытия. Вне мессенджера все вызовы — no-op.
+local max_app = require("main.max_app")
 
 -- Отступы интерфейса — в долях от размера сцены, чтобы пропорции не зависели
 -- от разрешения и масштаба экрана.
@@ -1929,11 +1932,22 @@ local OVERLAY_TEXT = {
 	[OVER_WIN_MAX] = { title = WIN_MAX_TITLE, hint = WIN_MAX_HINT },
 }
 
+-- Предварительное объявление: game_over() определена выше хелперов MAX,
+-- а локальная функция видна только после своего объявления.
+local max_haptic
+
 --- Завершает партию и показывает табличку.
 --- kind — OVER_LOSE, OVER_WIN или OVER_WIN_MAX; is_loss подсвечивает контур
 --- красным (зона появления заблокирована).
 local function game_over(self, kind, is_loss)
 	self.state = "gameover"
+	-- В мини-приложении на табличке окончания партии подтверждение закрытия
+	-- снимается: выйти можно сразу, прогресс уровня уже сохранён.
+	if self.max_available then
+		self.max_closing = false
+		max_app.set_closing_confirmation(false)
+		max_haptic(self, is_loss and "error" or "success")
+	end
 	self.piece = nil
 	self.drag = nil
 	self.spin = nil
@@ -2063,6 +2077,8 @@ local function commit_piece(self)
 	clear_piece_nodes(self)
 
 	if #cleared > 0 then
+		-- Тактильный отклик на собранную линию: самое значимое событие хода.
+		max_haptic(self, "heavy")
 		-- Пока идёт анимация, поле рисуется сразу после удаления линий,
 		-- но ещё без сдвига: сдвигающиеся кубики пока стоят на месте.
 		self.board_render = game.clone_board(self.board)
@@ -2119,6 +2135,7 @@ local function release_piece(self, moved)
 	local from_y = self.origin_y + draw_y * self.cell
 
 	if drop_supported(self) then
+		max_haptic(self, "medium")
 		-- Деталь встанет на клетку: если визуально она уже почти там (доли
 		-- клетки), просто доводим её короткой анимацией «прилипания».
 		local to_x = self.origin_x + piece.x * self.cell
@@ -2330,6 +2347,9 @@ local function toggle_theme(self)
 	local next_name = (self.theme_name == "light") and "dark" or "light"
 	apply_theme(self, next_name)
 	progress.save_theme(next_name)
+	-- Явный выбор игрока важнее системной темы мини-приложения MAX.
+	self.theme_saved = true
+	max_haptic(self, "selection")
 end
 
 --- Попадает ли тап в кнопку переключения темы.
@@ -2345,6 +2365,81 @@ local function theme_button_hit(self, action)
 	return x >= btn.left and x <= btn.right and y >= btn.bottom and y <= btn.top
 end
 
+-- Период опроса событий MAX (секунды). html5.run — синхронный вызов в JS,
+-- поэтому опрашиваем не каждый кадр, а десять раз в секунду.
+local MAX_POLL_INTERVAL = 0.1
+
+-- Минимальный интервал между тактильными откликами одной «силы», чтобы
+-- быстрые тапы не превращались в непрерывную вибрацию.
+local MAX_HAPTIC_COOLDOWN = {
+	light = 0.05,
+	medium = 0.08,
+	heavy = 0.15,
+}
+
+--- Тактильная отдача MAX с защитой от частых срабатываний.
+--- Вне мини-приложения ничего не делает.
+--- Присваивание (а не `local function`), чтобы не затенять предварительное
+--- объявление из game_over().
+max_haptic = function(self, kind)
+	if not self.max_available then
+		return
+	end
+	kind = kind or "light"
+	local cooldown = MAX_HAPTIC_COOLDOWN[kind] or 0
+	local now = self.max_clock or 0
+	if cooldown > 0 and self.max_haptic_at and now - self.max_haptic_at < cooldown then
+		return
+	end
+	self.max_haptic_at = now
+	max_app.haptic(kind)
+end
+
+--- Подтверждение закрытия мини-приложения.
+--- Пока идёт партия, включено: случайный свайп не должен стирать прогресс хода.
+--- На табличке окончания партии подтверждение снимается — выйти можно сразу.
+local function max_sync_closing(self)
+	if not self.max_available then
+		return
+	end
+	local want = (self.state ~= "gameover")
+	if self.max_closing == want then
+		return
+	end
+	self.max_closing = want
+	max_app.set_closing_confirmation(want)
+end
+
+--- Нативная кнопка «назад»: закрывает мини-приложение с подтверждением.
+--- Если игра уже закончена, подтверждение не нужно.
+local function max_on_back(self)
+	if self.state == "gameover" then
+		max_app.set_closing_confirmation(false)
+	end
+	max_app.close()
+end
+
+--- Разбирает события моста MAX (init, resize, back).
+local function max_handle_events(self)
+	local events = max_app.poll()
+	for i = 1, #events do
+		local event = events[i]
+		if event.type == "init" then
+			self.max_available = true
+			-- Тема системы применяется, только если игрок ещё не выбрал свою:
+			-- сохранённый выбор и нажатие кнопки темы важнее
+			-- prefers-color-scheme мессенджера.
+			if not self.theme_saved and event.theme == "light" then
+				apply_theme(self, "light")
+			end
+			max_sync_closing(self)
+		elseif event.type == "back" then
+			max_on_back(self)
+		end
+		-- resize: движок сам присылает window_resized, отдельная реакция не нужна.
+	end
+end
+
 function init(self)
 	-- Восстанавливаем прогресс с устройства: игра продолжается с того поля,
 	-- на котором игрок остановился в прошлый раз.
@@ -2358,8 +2453,29 @@ function init(self)
 
 	-- Тема оформления восстанавливается до отрисовки, чтобы первый кадр
 	-- сразу показывался в выбранных пользователем цветах.
-	self.theme_name = progress.load_theme() or "dark"
+	local saved_theme = progress.load_theme()
+	self.theme_saved = saved_theme ~= nil
+	self.theme_name = saved_theme or "dark"
 	set_theme(self.theme_name)
+
+	-- MAX Mini Apps: сообщаем мессенджеру о готовности и подписываемся на
+	-- нативную кнопку «назад». Вне мессенджера init() вернёт false, и все
+	-- вызовы max_app ниже останутся пустыми.
+	--
+	-- max_pollable — признак того, что мы вообще в браузере (есть html5).
+	-- Только в этом случае стоит опрашивать мост: на Android/десктопе
+	-- события MAX прийти не могут.
+	self.max_pollable = max_app.pollable()
+	self.max_available = max_app.init()
+	self.max_clock = 0
+	self.max_poll_t = 0
+	self.max_haptic_at = nil
+	self.max_closing = nil
+	if self.max_available then
+		-- Пока идёт партия, случайный свайп-назад не должен её прерывать.
+		self.max_closing = true
+		max_app.set_closing_confirmation(true)
+	end
 
 	self.removed_cubes = 0
 	self.state = "play"
@@ -2401,6 +2517,12 @@ function init(self)
 	-- пустой до первого хода.
 	upload_board(self)
 	spawn(self)
+
+	-- MAX: подтверждаем готовность после того, как сцена построена. Мост
+	-- вызывает WebApp.ready() при инициализации, но повторный вызов безопасен.
+	if self.max_available then
+		max_app.ready()
+	end
 
 	msg.post(".", "acquire_input_focus")
 end
@@ -2524,6 +2646,23 @@ local function update_move_anim(self, dt)
 end
 
 function update(self, dt)
+	-- MAX Mini Apps: события опрашиваются не каждый кадр (html5.run —
+	-- синхронный вызов в JS), а десять раз в секунду.
+	--
+	-- Опрос идёт и до того, как SDK стал доступен: мост подгружает SDK
+	-- асинхронно, и без постоянного опроса игра пропустила бы событие init
+	-- (а значит, и настройку кнопки «назад» и подтверждения закрытия).
+	self.max_clock = (self.max_clock or 0) + dt
+	if self.max_pollable then
+		self.max_poll_t = (self.max_poll_t or 0) + dt
+		if self.max_poll_t >= MAX_POLL_INTERVAL then
+			self.max_poll_t = 0
+			max_handle_events(self)
+			-- Подтверждение закрытия держим в соответствии с состоянием партии.
+			max_sync_closing(self)
+		end
+	end
+
 	-- Отложенное нажатие кнопки темы (см. on_input): на тач-экране mouse-клик
 	-- ждёт настоящий touch-дубль, чтобы тема не переключилась дважды. Если дубль
 	-- не пришёл, применяем нажатие по таймауту.
