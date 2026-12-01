@@ -266,6 +266,36 @@ jobs:
           cp dist/android/kvadrok/kvadrok.apk dist/web/kvadrok/download/kvadrok.apk
           ls -lh dist/web/kvadrok/download/kvadrok.apk
 
+      - name: Печать versionCode/versionName и проверка для RuStore
+        # RuStore принимает обновление поверх предзаказа/прошлого релиза, только
+        # если совпадают applicationId (android.package) и ключ подписи, а
+        # versionCode строго больше опубликованного. Значения печатаем в лог и
+        # в Summary запуска, чтобы перед загрузкой APK в консоль было что сверить.
+        run: |
+          set -euo pipefail
+          VERSION_CODE="$(sed -n 's/^version_code[[:space:]]*=[[:space:]]*//p' game.project | head -n1 | tr -d '[:space:]')"
+          GAME_VERSION="$(sed -n 's/^version[[:space:]]*=[[:space:]]*//p' game.project | head -n1 | tr -d '[:space:]')"
+          PACKAGE="$(sed -n 's/^package[[:space:]]*=[[:space:]]*//p' game.project | head -n1 | tr -d '[:space:]')"
+          if [ -z "${VERSION_CODE}" ] || [ -z "${PACKAGE}" ]; then
+            echo "::error::Не удалось прочитать version_code/package из game.project"
+            exit 1
+          fi
+          echo "applicationId: ${PACKAGE}"
+          echo "versionName:   ${GAME_VERSION}"
+          echo "versionCode:   ${VERSION_CODE}"
+          {
+            echo "### APK для RuStore"
+            echo ""
+            echo "| Параметр | Значение |"
+            echo "| --- | --- |"
+            echo "| applicationId | \`${PACKAGE}\` |"
+            echo "| versionName | \`${GAME_VERSION}\` |"
+            echo "| versionCode | \`${VERSION_CODE}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "${VERSION_CODE}" -le 1 ]; then
+            echo "::warning::versionCode=${VERSION_CODE}. Если предзаказ уже опубликован, его versionCode >= этого значения — RuStore отклонит загрузку. Увеличьте android.version_code в game.project."
+          fi
+
       - name: Артефакт APK для RuStore
         # Готовый подписанный APK публикуется как артефакт workflow, чтобы его
         # можно было скачать и загрузить в консоль RuStore (console.rustore.ru).
