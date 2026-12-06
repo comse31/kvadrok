@@ -292,6 +292,23 @@ local HINT_DRAG_BAD = "Нет опоры — вернётся в центр"
 local HINT_CLEAR = "Ряд собран — кубики убраны"
 local HINT_SHUFFLE = "Деталь меняется — тапни, чтобы зафиксировать"
 
+-- Превью следующей детали под игровым полем. Размер клетки миниатюры —
+-- в долях клетки поля, чтобы превью автоматически подстраивалось под уровень
+-- и масштаб сцены. Отступ сверху отделяет миниатюру от поля, а нижняя
+-- граница области не заходит на счётчики кубиков.
+local PREVIEW_SCALE = 0.62
+-- Предел размера клетки миниатюры: на крупных полях клетки поля мелкие,
+-- и без предела превью стало бы нечитаемо маленьким.
+local PREVIEW_CELL_MAX = 18
+local PREVIEW_GAP = 10
+local PREVIEW_BOTTOM_R = 0.13
+local PREVIEW_LABEL = "Далее"
+local PREVIEW_LABEL_SCALE = 0.7
+local PREVIEW_LABEL_GAP = 8
+-- Приблизительная ширина подписи «Далее» при масштабе шрифта 1.0 (в единицах
+-- сцены): нужна для центрирования группы «подпись + фигура» под полем.
+local PREVIEW_LABEL_W = 52
+
 -- Таблички окончания партии. Заголовки разбиты на две строки, чтобы длинные
 -- фразы гарантированно помещались в плашку на узких экранах.
 local LOSE_TITLE = "Не беда,\nпопробуй снова"
@@ -1776,6 +1793,91 @@ local function set_hint(self, text)
 	gui.set_text(self.hint, text)
 end
 
+--- Удаляет узлы превью следующей детали.
+local function clear_preview(self)
+	if self.preview_nodes then
+		for i = 1, #self.preview_nodes do
+			gui.delete_node(self.preview_nodes[i])
+		end
+		self.preview_nodes = nil
+	end
+end
+
+--- Рисует превью следующей детали под игровым полем: миниатюру фигуры и
+--- подпись «Далее» слева от неё. Превью вписано в свободную полосу между
+--- полем и нижними счётчиками, поэтому размер клетки миниатюры берётся как
+--- доля клетки поля с верхним пределом (на крупных полях клетки мелкие).
+local function build_preview(self)
+	clear_preview(self)
+
+	local piece = self.next_piece
+	if not piece then
+		return
+	end
+
+	-- Полоса под полем: от нижней границы области превью до отступа под полем.
+	local top = self.origin_y - PREVIEW_GAP
+	local bottom = BASE_H * PREVIEW_BOTTOM_R
+	local band = top - bottom
+
+	local cell = self.cell * PREVIEW_SCALE
+	if cell > PREVIEW_CELL_MAX then
+		cell = PREVIEW_CELL_MAX
+	end
+	-- Превью не должно выходить за пределы полосы ни по ширине, ни по высоте.
+	if piece.h * cell > band and piece.h > 0 then
+		cell = band / piece.h
+	end
+	if piece.w * cell > self.scene_w * 0.6 and piece.w > 0 then
+		cell = self.scene_w * 0.6 / piece.w
+	end
+
+	local w = piece.w * cell
+	local h = piece.h * cell
+
+	local center_y = top - h * 0.5
+	if band >= h then
+		center_y = bottom + band * 0.5
+	end
+
+	local cx = self.scene_w * 0.5
+	local base_y = center_y - h * 0.5
+	local image = cell_image(piece.color)
+
+	-- Группа «подпись + фигура» центрируется под полем целиком, поэтому
+	-- маленькие детали не смещаются вправо от подписи.
+	local label_w = PREVIEW_LABEL_W * PREVIEW_LABEL_SCALE
+	local group_left = cx - (label_w + PREVIEW_LABEL_GAP + w) * 0.5
+	local base_x = group_left + label_w + PREVIEW_LABEL_GAP
+
+	local nodes = {}
+
+	-- Подпись «Далее» слева от фигуры: у неё опорная точка — правый край,
+	-- поэтому позиция не зависит от фактической ширины текста.
+	local label = make_label(
+		vmath.vector3(group_left + label_w, center_y, 0.1),
+		PREVIEW_LABEL,
+		gui.PIVOT_E,
+		THEME.text_dim
+	)
+	gui.set_scale(label, vmath.vector3(PREVIEW_LABEL_SCALE, PREVIEW_LABEL_SCALE, 1))
+	nodes[#nodes + 1] = label
+
+	for i = 1, #piece.cells do
+		nodes[#nodes + 1] = make_cell_node(
+			vmath.vector3(
+				base_x + piece.cells[i][1] * cell,
+				base_y + piece.cells[i][2] * cell,
+				0.15
+			),
+			cell,
+			image
+		)
+	end
+
+	self.preview_nodes = nodes
+end
+
 --- Удаляет табличку окончания партии.
 local function clear_overlay(self)
 	if self.overlay then
@@ -1949,11 +2051,13 @@ local function game_over(self, kind, is_loss)
 		max_haptic(self, is_loss and "error" or "success")
 	end
 	self.piece = nil
+	self.next_piece = nil
 	self.drag = nil
 	self.spin = nil
 	self.shuffle = nil
 	self.bonus_effect = nil
 	clear_highlight(self)
+	clear_preview(self)
 	self.return_anim = nil
 	self.land_anim = nil
 	self.draw_x = nil
@@ -2011,8 +2115,10 @@ local function after_move(self)
 end
 
 --- Появление новой фигуры в центре зоны.
+--- Деталь берётся из очереди: она была показана под полем как «следующая»,
+--- а новая случайная деталь сразу готовится для следующего превью.
 spawn = function(self)
-	local piece = game.random_piece()
+	local piece = self.next_piece or game.random_piece()
 	local x, y = game.spawn_pos(piece)
 
 	if not game.can_place(self.board, piece.cells, x, y) then
@@ -2025,6 +2131,9 @@ spawn = function(self)
 		game_over(self, OVER_LOSE, true)
 		return
 	end
+
+	-- Следующая деталь для превью: игрок видит её до хода.
+	self.next_piece = game.random_piece()
 
 	piece.x = x
 	piece.y = y
@@ -2055,6 +2164,8 @@ spawn = function(self)
 		self.bonus_effect = nil
 		start_shuffle(self)
 	end
+	-- Превью следующей детали под полем.
+	build_preview(self)
 	refresh(self)
 end
 
@@ -2205,6 +2316,7 @@ local function start_round(self)
 	self.return_anim = nil
 	self.land_anim = nil
 	self.piece = nil
+	self.next_piece = nil
 	self.overlay_info = nil
 	self.draw_x = nil
 	self.draw_y = nil
@@ -2220,6 +2332,7 @@ local function start_round(self)
 	clear_bonus_fly(self)
 	clear_piece_nodes(self)
 	clear_highlight(self)
+	clear_preview(self)
 	clear_fly_nodes(self)
 	clear_move_nodes(self)
 	clear_overlay(self)
@@ -2337,6 +2450,7 @@ local function apply_theme(self, name)
 		local supported = (not self.drag) or drop_supported(self)
 		color_piece_nodes(self, supported)
 	end
+	build_preview(self)
 	build_overlay(self)
 	refresh(self)
 	update_highlight(self)
@@ -3059,6 +3173,7 @@ function on_message(self, message_id, message, sender)
 		-- Призовые кубики тоже привязаны к пиксельной сетке поля.
 		sync_bonus_nodes(self)
 		build_piece_nodes(self)
+		build_preview(self)
 		build_overlay(self)
 		refresh(self)
 		update_highlight(self)
