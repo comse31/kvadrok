@@ -292,22 +292,22 @@ local HINT_DRAG_BAD = "Нет опоры — вернётся в центр"
 local HINT_CLEAR = "Ряд собран — кубики убраны"
 local HINT_SHUFFLE = "Деталь меняется — тапни, чтобы зафиксировать"
 
--- Превью следующей детали под игровым полем. Размер клетки миниатюры —
--- в долях клетки поля, чтобы превью автоматически подстраивалось под уровень
--- и масштаб сцены. Отступ сверху отделяет миниатюру от поля, а нижняя
--- граница области не заходит на счётчики кубиков.
-local PREVIEW_SCALE = 0.62
--- Предел размера клетки миниатюры: на крупных полях клетки поля мелкие,
--- и без предела превью стало бы нечитаемо маленьким.
-local PREVIEW_CELL_MAX = 18
+-- Превью следующей детали под игровым полем. Миниатюра рисуется в масштабе
+-- поля 1:1 — клетки миниатюры совпадают с клетками фигур на поле, поэтому
+-- деталь «Следующая» выглядит точно так же, как появится в центре.
+-- Под превью в relayout() резервируется полоса высотой PREVIEW_PIECE_CELLS
+-- клеток поля — это самый высокий габарит детали (пентамино 5x5).
+local PREVIEW_PIECE_CELLS = 5
+-- Отступ от полосы превью до поля.
 local PREVIEW_GAP = 10
+-- Нижняя граница полосы превью (доля высоты сцены): выше подписей
+-- «Разобрано» и подсказки.
 local PREVIEW_BOTTOM_R = 0.13
-local PREVIEW_LABEL = "Далее"
-local PREVIEW_LABEL_SCALE = 0.7
-local PREVIEW_LABEL_GAP = 8
--- Приблизительная ширина подписи «Далее» при масштабе шрифта 1.0 (в единицах
--- сцены): нужна для центрирования группы «подпись + фигура» под полем.
-local PREVIEW_LABEL_W = 52
+local PREVIEW_LABEL = "Следующая"
+local PREVIEW_LABEL_GAP = 10
+-- Ширина подписи «Следующая» при масштабе шрифта 1.0 (в единицах сцены): нужна
+-- для центрирования группы «подпись + фигура» под полем.
+local PREVIEW_LABEL_W = 120
 
 -- Таблички окончания партии. Заголовки разбиты на две строки, чтобы длинные
 -- фразы гарантированно помещались в плашку на узких экранах.
@@ -726,12 +726,18 @@ end
 --- чтобы корректно переводить координаты касаний в координаты сцены.
 local function relayout(self)
 	local margin_top = BASE_H * MARGIN_TOP_R
-	local margin_bottom = BASE_H * MARGIN_BOTTOM_R
 	local margin_side = BASE_W * MARGIN_SIDE_R
 
 	local avail_w = BASE_W - margin_side * 2
-	local avail_h = BASE_H - margin_top - margin_bottom
-	local size = math.min(avail_w, avail_h)
+	-- Нижняя граница полосы превью: под ней уже идут подписи счётчиков.
+	local preview_bottom = BASE_H * PREVIEW_BOTTOM_R
+	-- Высота полосы превью — PREVIEW_PIECE_CELLS клеток поля (миниатюра 1:1).
+	-- Клетка поля равна size / game.W, поэтому размер поля и высота полосы
+	-- связаны: решаем это уравнение относительно size, чтобы поле вместе
+	-- с превью целиком помещалось между шапкой и счётчиками.
+	local vertical = (BASE_H - margin_top) - preview_bottom - PREVIEW_GAP
+	local denom = 1 + PREVIEW_PIECE_CELLS / game.W
+	local size = math.min(avail_w, vertical / denom)
 	if size < 64 then
 		size = 64
 	end
@@ -741,10 +747,15 @@ local function relayout(self)
 	self.cell = size / game.W
 	self.board_size = size
 	self.origin_x = (BASE_W - size) * 0.5
-	self.origin_y = margin_bottom + math.max(0, (avail_h - size) / 2)
+	-- Полоса превью лежит прямо под полем, а поле — над ней.
+	self.preview_bottom = preview_bottom
+	self.preview_band = PREVIEW_PIECE_CELLS * self.cell
+	self.origin_y = preview_bottom + self.preview_band + PREVIEW_GAP
 
 	self.margin_top = margin_top
-	self.margin_bottom = margin_bottom
+	-- Нижнее поле сцены теперь занимает полоса превью: ниже неё начинаются
+	-- подписи счётчиков.
+	self.margin_bottom = preview_bottom
 	-- 1 игровой пиксель = 1 пиксель текстуры поля; на этой сетке лежит контур.
 	self.gp = self.cell / CELL_PX
 
@@ -1771,6 +1782,9 @@ local function build_hud(self)
 
 	-- Размер шрифта пропорционален стороне поля (22 px при поле ~420 px).
 	local font_scale = math.max(0.6, self.board_size / 420)
+	-- Подпись превью «Далее» использует тот же масштаб, что и остальные
+	-- надписи HUD, поэтому её размер никогда не отличается от счётчиков.
+	self.preview_font_scale = font_scale
 
 	local labels = { self.heading, self.title, self.status, self.hint }
 	for i = 1, #labels do
@@ -1804,9 +1818,10 @@ local function clear_preview(self)
 end
 
 --- Рисует превью следующей детали под игровым полем: миниатюру фигуры и
---- подпись «Далее» слева от неё. Превью вписано в свободную полосу между
---- полем и нижними счётчиками, поэтому размер клетки миниатюры берётся как
---- доля клетки поля с верхним пределом (на крупных полях клетки мелкие).
+--- подпись «Далее» слева от неё. Миниатюра рисуется в масштабе поля 1:1
+--- (клетка = self.cell), а подпись — тем же шрифтом, что и остальной HUD.
+--- Полоса под превью зарезервирована в relayout(), поэтому деталь любого
+--- габарита (до пентамино 5x5) помещается между полем и счётчиками.
 local function build_preview(self)
 	clear_preview(self)
 
@@ -1815,52 +1830,44 @@ local function build_preview(self)
 		return
 	end
 
-	-- Полоса под полем: от нижней границы области превью до отступа под полем.
-	local top = self.origin_y - PREVIEW_GAP
-	local bottom = BASE_H * PREVIEW_BOTTOM_R
-	local band = top - bottom
-
-	local cell = self.cell * PREVIEW_SCALE
-	if cell > PREVIEW_CELL_MAX then
-		cell = PREVIEW_CELL_MAX
-	end
-	-- Превью не должно выходить за пределы полосы ни по ширине, ни по высоте.
-	if piece.h * cell > band and piece.h > 0 then
-		cell = band / piece.h
-	end
-	if piece.w * cell > self.scene_w * 0.6 and piece.w > 0 then
-		cell = self.scene_w * 0.6 / piece.w
-	end
-
+	local cell = self.cell
 	local w = piece.w * cell
 	local h = piece.h * cell
 
-	local center_y = top - h * 0.5
-	if band >= h then
-		center_y = bottom + band * 0.5
+	-- Миниатюра центрируется в зарезервированной полосе под полем.
+	local band = self.preview_band or h
+	local bottom = self.preview_bottom or 0
+	local center_y = bottom + band * 0.5
+	if h > band then
+		center_y = bottom + h * 0.5
 	end
 
 	local cx = self.scene_w * 0.5
 	local base_y = center_y - h * 0.5
 	local image = cell_image(piece.color)
 
+	-- Тот же масштаб шрифта, что у заголовка и счётчиков HUD: build_preview()
+	-- вызывается и до build_hud(), поэтому есть безопасный запасной расчёт.
+	local fs = self.preview_font_scale or math.max(0.6, self.board_size / 420)
+
 	-- Группа «подпись + фигура» центрируется под полем целиком, поэтому
 	-- маленькие детали не смещаются вправо от подписи.
-	local label_w = PREVIEW_LABEL_W * PREVIEW_LABEL_SCALE
+	local label_w = PREVIEW_LABEL_W * fs
 	local group_left = cx - (label_w + PREVIEW_LABEL_GAP + w) * 0.5
 	local base_x = group_left + label_w + PREVIEW_LABEL_GAP
 
 	local nodes = {}
 
 	-- Подпись «Далее» слева от фигуры: у неё опорная точка — правый край,
-	-- поэтому позиция не зависит от фактической ширины текста.
+	-- поэтому позиция не зависит от фактической ширины текста. Масштаб шрифта
+	-- тот же, что у заголовка и счётчиков HUD.
 	local label = make_label(
 		vmath.vector3(group_left + label_w, center_y, 0.1),
 		PREVIEW_LABEL,
 		gui.PIVOT_E,
 		THEME.text_dim
 	)
-	gui.set_scale(label, vmath.vector3(PREVIEW_LABEL_SCALE, PREVIEW_LABEL_SCALE, 1))
+	gui.set_scale(label, vmath.vector3(fs, fs, 1))
 	nodes[#nodes + 1] = label
 
 	for i = 1, #piece.cells do
