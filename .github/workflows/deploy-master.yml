@@ -266,6 +266,26 @@ jobs:
           cp dist/android/kvadrok/kvadrok.apk dist/web/kvadrok/download/kvadrok.apk
           ls -lh dist/web/kvadrok/download/kvadrok.apk
 
+      - name: Проверка APK перед публикацией (Android 15 / RuStore)
+        # Гейт отлавливает то, из-за чего APK «не запускается на Android 15»
+        # и что отклоняет модерация RuStore:
+        #   * наличие нативных библиотек arm64-v8a;
+        #   * .so лежат в APK без сжатия и выровнены под 16 КБ (Android 15
+        #     с 16 KB page size не загрузит иначе libkvadrok.so);
+        #   * подписи v2 и v3 (на v1-only Android 15 отказывает в запуске);
+        #   * иконки в mipmap и adaptive icon (mipmap-anydpi-v26);
+        #   * minSdkVersion/targetSdkVersion совпадают с game.project.
+        # Логика лежит в tools/check_apk.py: aapt2/apksigner/zipalign на
+        # self-hosted раннере не гарантированы, поэтому ZIP и манифест
+        # разбираются на чистом python3. Тот же скрипт запускается локально,
+        # поэтому проверку легко повторить вне CI.
+        run: |
+          set -euo pipefail
+          python3 tools/check_apk.py \
+            dist/android/kvadrok/kvadrok.apk \
+            --manifest dist/android/kvadrok/AndroidManifest.xml \
+            --game-project game.project
+
       - name: Печать versionCode/versionName и проверка для RuStore
         # RuStore принимает обновление поверх предзаказа/прошлого релиза, только
         # если совпадают applicationId (android.package) и ключ подписи, а

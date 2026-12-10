@@ -137,6 +137,46 @@ K кубиков»** — сколько кубиков уже убрано с п
   RuStore (`https://console.rustore.ru/`). Как выпустить обновление поверх уже
   опубликованного предзаказа — в разделе
   [Публикация релиза поверх предзаказа в RuStore](#публикация-релиза-поверх-предзаказа-в-rustore).
+- Перед публикацией артефакта шаг **«Проверка APK перед публикацией
+  (Android 15 / RuStore)»** валидирует сборку и падает, если нарушено хотя бы
+  одно условие запуска на Android 15: библиотеки `lib/*/arm64-v8a/*.so` лежат в
+  APK без сжатия и выровнены под 16 КБ, есть подписи схем v2 и v3, есть
+  adaptive icon в `res/mipmap-anydpi-v26/`, а `minSdkVersion`/`targetSdkVersion`
+  в манифесте совпадают с [`game.project`](game.project).
+
+### Почему APK «не запускается на Android 15»
+
+Android 15 — первая версия, где часть устройств (в том числе Samsung на One UI 7)
+работает со страницей памяти **16 КБ**. Если `.so` выровнены под 4 КБ,
+загрузчик не может их замапить и приложение падает на старте с
+`UnsatisfiedLinkError` — при этом на Android 13–14 тот же APK работает. В
+Defold 1.14 движок уже собран с `max-page-size=16384`, а `bob` пакует
+библиотеки STORED с выравниванием 16 КБ, поэтому проверка в CI просто
+фиксирует это состояние и не даёт его потерять.
+
+Остальные причины, которые устранены в текущей сборке:
+
+| Что было | Почему ломалось | Как исправлено |
+| --- | --- | --- |
+| `input_method = HiddenInputField` | В игре нет текстового ввода, но режим создаёт скрытый `EditText` и работает с `InputMethodManager` — на One UI 7 это источник падений и ANR на старте | `input_method = KeyEvent` |
+| `min_sdk_version = 23` | Ключ называется `minimum_sdk_version` (см. `com/dynamo/bob/meta.properties` в `bob.jar`), поэтому значение игнорировалось и APK заявлял Android 5.0 — ниже минимально поддерживаемой RuStore (п. 8.1, Android 8.0) | `minimum_sdk_version = 26` |
+| `target_sdk_version = 34` | На Android 15 низкий target включает режимы совместимости (edge-to-edge, инсеты) | `target_sdk_version = 35` |
+| Иконки с прозрачными углами, максимум 192×192 | RuStore (п. 6.6) требует 512×512 без прозрачности по контуру; на Android 8+ без adaptive icon Samsung рисует иконку в белом круге, и она отличается от иконки в витрине | Иконки перерисованы на непрозрачном фоне, добавлены `store/icon_512x512.png` и adaptive icon |
+
+Как проверить сборку вручную:
+
+```bash
+# 16 KB-выравнивание нативных библиотек
+python3 -c "
+import struct, zipfile
+z = zipfile.ZipFile('dist/android/kvadrok/kvadrok.apk')
+for i in z.infolist():
+    if i.filename.endswith('.so'):
+        print(i.filename, i.compress_type == 0)
+"
+# схемы подписи (v2/v3)
+apksigner verify --verbose --print-certs dist/android/kvadrok/kvadrok.apk
+```
 
 Сборка APK выполняется `bob` уже после сборки HTML5-бандла и кладётся внутрь
 веб-бандла (`dist/web/kvadrok/download/kvadrok.apk`), поэтому попадает в образ
@@ -154,15 +194,15 @@ nginx без отдельного тома.
 | --- | --- | --- | --- |
 | `applicationId` | `android.package` в [`game.project`](game.project) | `com.comse31.kvadrok` | **Нет** — иначе это будет другое приложение |
 | Ключ подписи | секреты `ANDROID_KEYSTORE_BASE64` / `ANDROID_KEYSTORE_PASSWORD` | тот же `.keystore`, alias `kvadrok` | **Нет** — APK с другим ключом RuStore отклонит |
-| `versionCode` | `android.version_code` в [`game.project`](game.project) | **2** (был `1`) | **Да**, строго больше опубликованного |
-| `versionName` | `project.version` в [`game.project`](game.project) | **1.1** | Да, для читаемого номера версии |
+| `versionCode` | `android.version_code` в [`game.project`](game.project) | **3** (были `1`, `2`) | **Да**, строго больше опубликованного |
+| `versionName` | `project.version` в [`game.project`](game.project) | **1.2** | Да, для читаемого номера версии |
 
 Порядок действий:
 
 1. **Поднять версию.** `android.version_code` увеличивается на 1 от значения,
-   с которым ушёл предзаказ. Текущая сборка уже помечена `version_code = 2`
-   и `version = 1.1`; перед каждым следующим релизом номер увеличивается снова.
-   Если предзаказ был выложен с `version_code` больше 1, поставьте значение
+   с которым ушёл предзаказ. Текущая сборка уже помечена `version_code = 3`
+   и `version = 1.2`; перед каждым следующим релизом номер увеличивается снова.
+   Если предзаказ был выложен с `version_code` больше 3, поставьте значение
    на единицу больше него — фактический код предзаказа виден в консоли RuStore.
 2. **Собрать подписанный APK.** Push в `main` запускает
    [`deploy-master.yml`](.github/workflows/deploy-master.yml); APK лежит в
@@ -194,8 +234,8 @@ nginx без отдельного тома.
 - `applicationId` (`com.comse31.kvadrok`) и `main.title`;
 - архитектуру APK — собирается только `arm64-android`, этого достаточно
   (см. [Почему APK только для arm64](#почему-apk-только-для-arm64));
-- `min_sdk_version = 23` и `target_sdk_version = 34`, если консоль не потребует
-  поднять целевой SDK.
+- `minimum_sdk_version = 26` и `target_sdk_version = 35`, если консоль не
+  потребует поднять целевой SDK.
 
 ## MAX Mini Apps
 
@@ -330,6 +370,22 @@ docker cp dist/web/kvadrok/max-embed-test.html kvadrok-max-test:/usr/share/nginx
   ничего (нет модуля `html5`), поэтому код игры остаётся общим для всех
   платформ.
 
+### Иконки приложения
+
+Требования RuStore (п. 6.6) и Android предъявляют к иконкам разные, но
+пересекающиеся условия, поэтому иконок несколько наборов:
+
+| Файл | Размер | Где используется |
+| --- | --- | --- |
+| [`store/icon_512x512.png`](store/icon_512x512.png) | 512×512, RGB без альфы | Только витрина RuStore: загружается вручную в карточку приложения. |
+| [`icons/icon_36x36.png`](icons/icon_36x36.png) … [`icons/icon_192x192.png`](icons/icon_192x192.png) | 36, 48, 72, 96, 144, 192 | Legacy-иконки (Android 7 и ниже). Задаются `android.app_icon_*` и пересобираются без прозрачности. |
+| [`android/bundle_resources/android/res/mipmap-*`](android/bundle_resources/android/res) | 48…192 | Те же иконки в `mipmap`, их читает `@mipmap/ic_launcher`. |
+| [`android/bundle_resources/android/res/mipmap-anydpi-v26`](android/bundle_resources/android/res/mipmap-anydpi-v26) | XML | Adaptive icon для Android 8+: `foreground` (холст 432×432, artwork вписан в 66 % safe zone) и `background` (сплошной фон). Samsung One UI 7 показывает именно его, и он визуально совпадает с иконкой витрины. |
+
+Все растровые иконки пересобраны из [`main/icon.png`](main/icon.png) на
+непрозрачном фоне (цвет фона берётся из самой картинки — `#0F1223`), потому что
+прозрачность по контуру запрещена и в витрине, и для legacy-иконок.
+
 ### Почему APK только для arm64
 
 `bob` собирает Android-бандл из движков, упакованных **внутри `bob.jar`**. В
@@ -385,6 +441,9 @@ base64 -w0 kvadrok.keystore   # → ANDROID_KEYSTORE_BASE64
 
 | Файл | Назначение |
 | --- | --- |
+| [`android/AndroidManifest.xml`](android/AndroidManifest.xml) | Кастомный шаблон манифеста Defold (взят из `builtins/manifests/android/AndroidManifest.xml`). Отличие только в иконке: `@mipmap/ic_launcher` и `@mipmap/ic_launcher_round` вместо `@drawable/icon`, чтобы работал adaptive icon. Подключается ключом `android.manifest`. |
+| [`android/bundle_resources/`](android/bundle_resources) | Android-ресурсы, которые `bob` копирует в APK как есть (`project.bundle_resources`): adaptive icon `res/mipmap-anydpi-v26/ic_launcher*.xml` плюс слой `drawable/ic_launcher_foreground.png` и `drawable/ic_launcher_background.png`, а также растровые `res/mipmap-*/ic_launcher*.png` для Android 7 и ниже. |
+| [`store/icon_512x512.png`](store/icon_512x512.png) | Иконка для карточки RuStore: 512×512, PNG без альфы, фон по всей площади (требование п. 6.6). Загружается вручную в консоли. |
 | [`main/game.lua`](main/game.lua) | Чистая игровая логика: уровни поля и смена уровня (`M.set_field_size()`, `M.next_field_size()`), стартовый квадрат 4×4/5×5, тетромино/пентамино, квантизация позиции, проверка опоры, удаление заполненных рядов и столбцов, подсчёт доли заполнения поля (`M.fill_ratio()`). Не зависит от движка. |
 | [`main/progress.lua`](main/progress.lua) | Сохранение прогресса игрока на устройстве через `sys.save`/`sys.load` по пути из `sys.get_save_file` (файл приложения на десктопе и мобильных, IndexedDB в HTML5). |
 | [`main/game.gui_script`](main/game.gui_script) | Отрисовка поля, фигуры и контура, счётчики кубиков, таблички окончания партии, кнопка переключения тёмной/светлой темы, обработка тапа и перетаскивания, анимации возврата детали и каскадной уборки кубиков. |
@@ -594,7 +653,21 @@ GUI-боксами — по одному на клетку, но уже не з�
 | --- | --- | --- |
 | [`.github/workflows/fetch-bob.yml`](.github/workflows/fetch-bob.yml) | вручную | Скачать `bob.jar` стабильной версии Defold и приложить к релизу `bob-jar-<sha1>`. |
 | [`.github/workflows/build-bob-image.yml`](.github/workflows/build-bob-image.yml) | вручную | Собрать образ-сборщик (JDK 25 + `bob.jar` + библиотеки X11/GL) и опубликовать в `ghcr.io/<owner>/kvadrok-bob-builder:<sha1>`. |
-| [`.github/workflows/deploy-master.yml`](.github/workflows/deploy-master.yml) | push в `main`, вручную | Собрать HTML5-бандл (`wasm-web`), собрать и подписать APK (`arm64-android`), вложить его в бандл как `download/kvadrok.apk`, упаковать в nginx-образ и развернуть контейнер `kvadrok-web` на порту `8098`. |
+| [`.github/workflows/deploy-master.yml`](.github/workflows/deploy-master.yml) | push в `main`, вручную | Собрать HTML5-бандл (`wasm-web`), собрать и подписать APK (`arm64-android`), прогнать гейт проверок APK (см. ниже), вложить его в бандл как `download/kvadrok.apk`, упаковать в nginx-образ и развернуть контейнер `kvadrok-web` на порту `8098`. |
+
+Шаг **«Проверка APK перед публикацией (Android 15 / RuStore)»** выполняется
+между сборкой APK и публикацией артефакта и валит workflow, если:
+
+- в APK нет библиотек `arm64-v8a`;
+- `.so` сжаты (`method != 0`) или не выровнены под 16 КБ;
+- нет подписей схем v2 и/или v3;
+- нет adaptive icon (`res/mipmap-anydpi-v26/ic_launcher*.xml`) или растровых
+  `mipmap`-иконок;
+- `minSdkVersion`/`targetSdkVersion` в собранном манифесте не совпадают с
+  [`game.project`](game.project).
+
+Проверки написаны на `python3` и читают ZIP и `AndroidManifest.xml` напрямую:
+на self-hosted раннере нет гарантированных `aapt2`/`apksigner`/`zipalign`.
 
 ### Первичная настройка (один раз)
 
@@ -648,7 +721,19 @@ docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
     --architectures wasm-web --archive --variant release \
     --bundle-output dist/web resolve build bundle
 
-# 3. nginx-образ и запуск
+# 3. APK для Android (нужен ключ подписи в /tmp/ks)
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  -v "$PWD":/project -v /tmp/ks:/ks -w /project kvadrok-bob-builder:25-jdk \
+  java -jar /opt/bob/bob.jar --root . --platform arm64-android \
+    --architectures arm64-android --variant release \
+    --bundle-output dist/android \
+    --keystore /ks/kvadrok.keystore --keystore-pass /ks/kvadrok.pass \
+    --keystore-alias kvadrok --key-pass /ks/kvadrok.pass \
+    resolve build bundle
+# 4. те же проверки, что в CI (arm64, STORED+16 КБ, v2/v3, adaptive icon)
+python3 tools/check_apk.py dist/android/kvadrok/kvadrok.apk
+
+# 5. nginx-образ и запуск
 docker build -f docker/Dockerfile -t kvadrok-web:test .
 docker run --rm -p 8098:80 kvadrok-web:test
 # открыть http://localhost:8098/

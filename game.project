@@ -16,6 +16,9 @@ clear_color_green = 0.059
 clear_color_blue = 0.086
 clear_color_alpha = 1.0
 
+[graphics]
+verify_graphics_calls = 0
+
 [gui]
 max_count = 2048
 
@@ -26,12 +29,12 @@ splash_image = /main/title.png
 htmlfile = /web/engine_template.html
 
 [android]
-input_method = HiddenInputField
+input_method = KeyEvent
 package = com.comse31.kvadrok
-version_code = 2
-min_sdk_version = 23
-target_sdk_version = 34
-icons = /icons/icon_36x36.png,/icons/icon_48x48.png,/icons/icon_72x72.png,/icons/icon_96x96.png,/icons/icon_144x144.png,/icons/icon_192x192.png
+version_code = 3
+minimum_sdk_version = 26
+target_sdk_version = 35
+manifest = /android/AndroidManifest.xml
 app_icon_36x36 = /icons/icon_36x36.png
 app_icon_48x48 = /icons/icon_48x48.png
 app_icon_72x72 = /icons/icon_72x72.png
@@ -41,5 +44,6 @@ app_icon_192x192 = /icons/icon_192x192.png
 
 [project]
 title = kvadrok
-version = 1.1
+version = 1.2
+bundle_resources = /android/bundle_resources
 
