@@ -139,40 +139,70 @@ K кубиков»** — сколько кубиков уже убрано с п
   [Публикация релиза поверх предзаказа в RuStore](#публикация-релиза-поверх-предзаказа-в-rustore).
 - Перед публикацией артефакта шаг **«Проверка APK перед публикацией
   (Android 15 / RuStore)»** валидирует сборку и падает, если нарушено хотя бы
-  одно условие запуска на Android 15: библиотеки `lib/*/arm64-v8a/*.so` лежат в
-  APK без сжатия и выровнены под 16 КБ, есть подписи схем v2 и v3, есть
-  adaptive icon в `res/mipmap-anydpi-v26/`, а `minSdkVersion`/`targetSdkVersion`
-  в манифесте совпадают с [`game.project`](game.project).
+  одно условие запуска на Android 15. Проверяются:
+
+  - нативные библиотеки `lib/arm64-v8a/*.so` лежат в APK без сжатия и
+    выровнены под 16 КБ в ZIP;
+  - сегменты `PT_LOAD` внутри каждой `.so` выровнены под 16 КБ (`ELF p_align`);
+  - есть подписи схем v2 и v3;
+  - `resources.arsc` без сжатия и выровнен под 4 байта (Android 11+);
+  - есть `classes.dex`, `AndroidManifest.xml` и launcher-activity;
+  - есть adaptive icon в `res/mipmap-anydpi-v26/` и растровые `mipmap`;
+  - в [`game.project`](game.project) нет устаревших ключей, которые `bob`
+    молча игнорирует;
+  - `minSdkVersion`/`targetSdkVersion` в манифесте совпадают с `game.project`.
 
 ### Почему APK «не запускается на Android 15»
 
 Android 15 — первая версия, где часть устройств (в том числе Samsung на One UI 7)
 работает со страницей памяти **16 КБ**. Если `.so` выровнены под 4 КБ,
 загрузчик не может их замапить и приложение падает на старте с
-`UnsatisfiedLinkError` — при этом на Android 13–14 тот же APK работает. В
-Defold 1.14 движок уже собран с `max-page-size=16384`, а `bob` пакует
-библиотеки STORED с выравниванием 16 КБ, поэтому проверка в CI просто
-фиксирует это состояние и не даёт его потерять.
+`UnsatisfiedLinkError` — при этом на Android 13–14 тот же APK работает.
+
+Здесь важно различать **два независимых выравнивания**, и проверка в CI
+контролирует оба:
+
+| Что | Где | Почему критично |
+| --- | --- | --- |
+| Смещение данных в ZIP | APK, запись `lib/.../*.so` | при `extractNativeLibs=false` система мапит `.so` прямо из APK |
+| `p_align` в ELF | внутри самой `.so`, сегменты `PT_LOAD` | если движок собран с `max-page-size=4096`, он не мапится на страницу 16 КБ |
+
+Первое `bob` обеспечивает сам (пишет `.so` как STORED с выравниванием),
+второе зависит от того, **как собран движок в `bob.jar`**. В Defold 1.14
+движок `libdmengine_release.so` собран с `max-page-size=16384` — проверено
+разбором ELF: все три сегмента `PT_LOAD` имеют `p_align = 0x4000`. Скрипт
+[`tools/check_apk.py`](tools/check_apk.py) фиксирует это состояние, поэтому
+переход на версию Defold без 16 КБ выравнивания не пройдёт незаметно.
 
 Остальные причины, которые устранены в текущей сборке:
 
 | Что было | Почему ломалось | Как исправлено |
 | --- | --- | --- |
 | `input_method = HiddenInputField` | В игре нет текстового ввода, но режим создаёт скрытый `EditText` и работает с `InputMethodManager` — на One UI 7 это источник падений и ANR на старте | `input_method = KeyEvent` |
-| `min_sdk_version = 23` | Ключ называется `minimum_sdk_version` (см. `com/dynamo/bob/meta.properties` в `bob.jar`), поэтому значение игнорировалось и APK заявлял Android 5.0 — ниже минимально поддерживаемой RuStore (п. 8.1, Android 8.0) | `minimum_sdk_version = 26` |
+| `min_sdk_version = 23` | Ключ называется `minimum_sdk_version` (см. `com/dynamo/bob/meta.properties` в `bob.jar`), поэтому значение игнорировалось и APK заявлял Android 5.0 — ниже минимально поддерживаемой RuStore (п. 8.1, Android 8.0) | `minimum_sdk_version = 26`, а `check_apk.py` теперь падает на таких ключах |
 | `target_sdk_version = 34` | На Android 15 низкий target включает режимы совместимости (edge-to-edge, инсеты) | `target_sdk_version = 35` |
 | Иконки с прозрачными углами, максимум 192×192 | RuStore (п. 6.6) требует 512×512 без прозрачности по контуру; на Android 8+ без adaptive icon Samsung рисует иконку в белом круге, и она отличается от иконки в витрине | Иконки перерисованы на непрозрачном фоне, добавлены `store/icon_512x512.png` и adaptive icon |
+| Сборка APK без `--archive` | `bob` при сборке AAB ждёт `build/<variant>/game.arcd` и `game.arci`. Шаг проходил только потому, что предыдущий шаг HTML5 успевал собрать их в общий `build/default`, то есть APK молча зависел от порядка шагов | во всех вызовах `bob` добавлен `--archive`: шаг воспроизводится отдельно (без флага сборка падает, с флагом APK собирается в чистом workspace) |
 
 Как проверить сборку вручную:
 
 ```bash
-# 16 KB-выравнивание нативных библиотек
+# всё сразу: 16 КБ в ZIP, ELF p_align, подписи v2/v3, resources.arsc,
+# classes.dex, launcher-activity, adaptive icon, устаревшие ключи game.project
+python3 tools/check_apk.py dist/android/kvadrok/kvadrok.apk \
+    --manifest dist/android/kvadrok/AndroidManifest.xml \
+    --game-project game.project
+
+# только выравнивание и сжатие .so
 python3 -c "
 import struct, zipfile
+raw = open('dist/android/kvadrok/kvadrok.apk','rb').read()
 z = zipfile.ZipFile('dist/android/kvadrok/kvadrok.apk')
 for i in z.infolist():
     if i.filename.endswith('.so'):
-        print(i.filename, i.compress_type == 0)
+        f = struct.unpack('<IHHHHHIIIHH', raw[i.header_offset:i.header_offset+30])
+        off = i.header_offset + 30 + f[9] + f[10]
+        print(i.filename, 'stored' if f[3] == 0 else 'deflated', 'offset', off, 'mod16k', off % 16384)
 "
 # схемы подписи (v2/v3)
 apksigner verify --verbose --print-certs dist/android/kvadrok/kvadrok.apk
@@ -194,16 +224,16 @@ nginx без отдельного тома.
 | --- | --- | --- | --- |
 | `applicationId` | `android.package` в [`game.project`](game.project) | `com.comse31.kvadrok` | **Нет** — иначе это будет другое приложение |
 | Ключ подписи | секреты `ANDROID_KEYSTORE_BASE64` / `ANDROID_KEYSTORE_PASSWORD` | тот же `.keystore`, alias `kvadrok` | **Нет** — APK с другим ключом RuStore отклонит |
-| `versionCode` | `android.version_code` в [`game.project`](game.project) | **3** (были `1`, `2`) | **Да**, строго больше опубликованного |
-| `versionName` | `project.version` в [`game.project`](game.project) | **1.2** | Да, для читаемого номера версии |
+| `versionCode` | `android.version_code` в [`game.project`](game.project) | **4** (были `1`, `2`, `3`) | **Да**, строго больше опубликованного |
+| `versionName` | `project.version` в [`game.project`](game.project) | **1.3** | Да, для читаемого номера версии |
 
 Порядок действий:
 
 1. **Поднять версию.** `android.version_code` увеличивается на 1 от значения,
-   с которым ушёл предзаказ. Текущая сборка уже помечена `version_code = 3`
-   и `version = 1.2`; перед каждым следующим релизом номер увеличивается снова.
-   Если предзаказ был выложен с `version_code` больше 3, поставьте значение
-   на единицу больше него — фактический код предзаказа виден в консоли RuStore.
+   с которым ушла предыдущая загрузка. Текущая сборка уже помечена
+   `version_code = 4` и `version = 1.3`; перед каждым следующим релизом номер
+   увеличивается снова. Если в консоли RuStore у последней версии код больше 4,
+   поставьте значение на единицу больше него — фактический код виден в консоли.
 2. **Собрать подписанный APK.** Push в `main` запускает
    [`deploy-master.yml`](.github/workflows/deploy-master.yml); APK лежит в
    артефакте **`kvadrok-apk-rustore`**. Шаг
@@ -659,15 +689,23 @@ GUI-боксами — по одному на клетку, но уже не з�
 между сборкой APK и публикацией артефакта и валит workflow, если:
 
 - в APK нет библиотек `arm64-v8a`;
-- `.so` сжаты (`method != 0`) или не выровнены под 16 КБ;
+- `.so` сжаты (`method != 0`) или не выровнены под 16 КБ в ZIP;
+- сегменты `PT_LOAD` в `.so` имеют `p_align` меньше 16 КБ (движок собран
+  с `max-page-size=4096`) — APK установится, но упадёт на `dlopen`;
 - нет подписей схем v2 и/или v3;
+- `resources.arsc` сжат или не выровнен под 4 байта (Android 11+);
+- нет `classes.dex`, `AndroidManifest.xml` или launcher-activity
+  `com.dynamo.android.DefoldActivity`;
 - нет adaptive icon (`res/mipmap-anydpi-v26/ic_launcher*.xml`) или растровых
   `mipmap`-иконок;
+- в [`game.project`](game.project) есть устаревшие ключи, которые `bob` молча
+  игнорирует (`min_sdk_version`, `icons`);
 - `minSdkVersion`/`targetSdkVersion` в собранном манифесте не совпадают с
   [`game.project`](game.project).
 
-Проверки написаны на `python3` и читают ZIP и `AndroidManifest.xml` напрямую:
-на self-hosted раннере нет гарантированных `aapt2`/`apksigner`/`zipalign`.
+Проверки написаны на `python3` и читают ZIP, `AndroidManifest.xml` и ELF
+напрямую: на self-hosted раннере нет гарантированных
+`aapt2`/`apksigner`/`zipalign`.
 
 ### Первичная настройка (один раз)
 

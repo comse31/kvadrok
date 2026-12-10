@@ -196,6 +196,14 @@ jobs:
         # «зависает» на этапе Bundling. arm64 покрывает все актуальные Android-
         # устройства.
         #
+        # --archive ОБЯЗАТЕЛЕН и для Android: без него bob при сборке AAB ищет
+        # build/<variant>/game.arcd и game.arci и падает с
+        # «Source 'game.arci' does not exist». Раньше шаг проходил только
+        # потому, что предыдущий шаг HTML5 собирал архивы в общий build/default,
+        # то есть сборка APK молча зависела от порядка шагов. С --archive bob
+        # собирает архивы сам, и шаг воспроизводится отдельно (проверено: без
+        # флага сборка падает, с флагом APK собирается в чистом workspace).
+        #
         # Ключ подписи обязателен и должен быть ОДНИМ И ТЕМ ЖЕ между релизами:
         # Android отказывается устанавливать обновление APK, подписанное другим
         # ключом. Ключ берётся из секретов репозитория (base64 от .keystore),
@@ -253,6 +261,7 @@ jobs:
               --root . \
               --platform arm64-android \
               --architectures arm64-android \
+              --archive \
               --variant release \
               --bundle-output dist/android \
               --keystore "$KS_FILE" \
@@ -270,13 +279,19 @@ jobs:
         # Гейт отлавливает то, из-за чего APK «не запускается на Android 15»
         # и что отклоняет модерация RuStore:
         #   * наличие нативных библиотек arm64-v8a;
-        #   * .so лежат в APK без сжатия и выровнены под 16 КБ (Android 15
-        #     с 16 KB page size не загрузит иначе libkvadrok.so);
+        #   * .so лежат в APK без сжатия и выровнены под 16 КБ в ZIP;
+        #   * сегменты PT_LOAD внутри каждой .so выровнены под 16 КБ
+        #     (ELF p_align). Это отдельное требование от выравнивания в ZIP:
+        #     именно на нём APK с движком под 4 КБ падает на dlopen;
         #   * подписи v2 и v3 (на v1-only Android 15 отказывает в запуске);
+        #   * resources.arsc без сжатия и выровнен под 4 байта (Android 11+);
+        #   * есть classes.dex, AndroidManifest.xml и launcher-activity;
         #   * иконки в mipmap и adaptive icon (mipmap-anydpi-v26);
+        #   * в game.project нет устаревших ключей вроде min_sdk_version,
+        #     которые bob молча игнорирует;
         #   * minSdkVersion/targetSdkVersion совпадают с game.project.
         # Логика лежит в tools/check_apk.py: aapt2/apksigner/zipalign на
-        # self-hosted раннере не гарантированы, поэтому ZIP и манифест
+        # self-hosted раннере не гарантированы, поэтому ZIP, манифест и ELF
         # разбираются на чистом python3. Тот же скрипт запускается локально,
         # поэтому проверку легко повторить вне CI.
         run: |
