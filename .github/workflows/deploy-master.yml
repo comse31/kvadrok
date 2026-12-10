@@ -45,6 +45,10 @@ env:
   # создаст временный ключ (APK установится, но обновления поверх не встанут).
   ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
   ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+  # SHA-256 сертификата подписи опубликованной версии (как в консоли RuStore /
+  # apksigner --print-certs). Если задан, гейт падает при смене ключа подписи —
+  # иначе это выяснится только после загрузки APK в RuStore.
+  ANDROID_SIGNING_CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 }}
 
 jobs:
   build-and-deploy:
@@ -296,10 +300,21 @@ jobs:
         # поэтому проверку легко повторить вне CI.
         run: |
           set -euo pipefail
+          # Отпечаток сертификата печатается всегда. Если задан секрет
+          # ANDROID_SIGNING_CERT_SHA256, он ещё и сверяется: при смене ключа
+          # RuStore отклонит обновление, а установка «поверх» не встанет.
           python3 tools/check_apk.py \
             dist/android/kvadrok/kvadrok.apk \
             --manifest dist/android/kvadrok/AndroidManifest.xml \
-            --game-project game.project
+            --game-project game.project \
+            --expected-cert-sha256 "${ANDROID_SIGNING_CERT_SHA256:-}"
+
+          # Временный ключ = APK нельзя выпустить обновлением поверх текущей
+          # версии. Сборку не валим (для первого релиза это нормально), но
+          # предупреждаем громко, чтобы не уйти в модерацию зазря.
+          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "::warning::APK подписан ВРЕМЕННЫМ ключом: обновление поверх опубликованной версии RuStore отклонит. Задайте секрет ANDROID_KEYSTORE_BASE64 с прежним .keystore."
+          fi
 
       - name: Печать versionCode/versionName и проверка для RuStore
         # RuStore принимает обновление поверх предзаказа/прошлого релиза, только

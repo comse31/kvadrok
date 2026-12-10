@@ -28,10 +28,18 @@ self-hosted раннере).
         [--manifest dist/android/kvadrok/AndroidManifest.xml] \
         [--game-project game.project]
 
+Дополнительно печатается SHA-256 сертификата подписи. Если ключ подписи
+сменился (например, секрет ANDROID_KEYSTORE_BASE64 не задан и bob создал
+временный), RuStore отклонит обновление — Android не поставит APK поверх
+версии с другой подписью. Чтобы это отловить до загрузки, передайте
+ожидаемый отпечаток в --expected-cert-sha256 (или секрет
+ANDROID_SIGNING_CERT_SHA256 в CI): несовпадение валит проверку.
+
 Код возврата 1, если найдено хотя бы одно нарушение.
 """
 
 import argparse
+import hashlib
 import os
 import re
 import struct
@@ -162,18 +170,11 @@ def check_native_libs(apk_path):
     return errors
 
 
-def check_signatures(apk_path):
-    """Должны присутствовать схемы подписи v2 и v3."""
-    errors = []
-    with open(apk_path, "rb") as handle:
-        raw = handle.read()
-
+def read_signing_block(raw):
+    """Пары (id, value) из APK Signing Block, либо None, если блока нет."""
     magic = raw.rfind(SIG_BLOCK_MAGIC)
     if magic < 0:
-        return [
-            "нет APK Signing Block — подпись только v1; Android 15 отказывает "
-            "в запуске такого APK"
-        ]
+        return None
 
     # Блок подписи лежит непосредственно перед Central Directory:
     #   [размер блока (8)] [пары id-длина-значение ...] [размер блока (8)] [магия (16)]
@@ -181,18 +182,134 @@ def check_signatures(apk_path):
     block_size = struct.unpack("<Q", raw[magic - 8 : magic])[0]
     position = magic + 16 - block_size
     end = magic - 8
-    ids = set()
+    if position < 0 or position > end:
+        return None
+
+    pairs = {}
     while position + 12 <= end:
         pair_len = struct.unpack("<Q", raw[position : position + 8])[0]
         if pair_len < 4 or position + 8 + pair_len > end:
             break
-        ids.add(struct.unpack("<I", raw[position + 8 : position + 12])[0])
+        ident = struct.unpack("<I", raw[position + 8 : position + 12])[0]
+        pairs[ident] = raw[position + 12 : position + 8 + pair_len]
         position += 8 + pair_len
+    return pairs
 
-    if SIG_ID_V2 not in ids:
+
+def _read_length_prefixed(data, offset):
+    """Читает uint32-длину и следующий за ней блок."""
+    if offset + 4 > len(data):
+        return b"", len(data)
+    length = struct.unpack_from("<I", data, offset)[0]
+    start = offset + 4
+    return data[start : start + length], start + length
+
+
+def extract_signer_certificates(value):
+    """DER-сертификаты подписантов из значения пары v2/v3.
+
+    Структура APK Signature Scheme (v2 и v3 совпадают в этой части):
+        value         = length-prefixed последовательность подписантов
+        signer        = signed data, [min/max SDK у v3], signatures, public key
+        signed data   = digests, certificates, additional attributes
+        certificates  = length-prefixed последовательность DER-сертификатов
+    """
+    certificates = []
+    signers, _ = _read_length_prefixed(value, 0)
+    offset = 0
+    while offset + 4 <= len(signers):
+        signer, offset = _read_length_prefixed(signers, offset)
+        signed_data, _ = _read_length_prefixed(signer, 0)
+        # Первое поле signed data — дайджесты, их пропускаем.
+        _, certs_offset = _read_length_prefixed(signed_data, 0)
+        certs, _ = _read_length_prefixed(signed_data, certs_offset)
+        cert_offset = 0
+        while cert_offset + 4 <= len(certs):
+            der, cert_offset = _read_length_prefixed(certs, cert_offset)
+            if der:
+                certificates.append(der)
+    return certificates
+
+
+def read_signer_sha256(apk_path):
+    """SHA-256 сертификатов подписи (как apksigner --print-certs).
+
+    Возвращает отсортированный список hex-дайджестов без дублей: одинаковый
+    отпечаток у v2 и v3 означает одного и того же подписанта.
+    """
+    with open(apk_path, "rb") as handle:
+        raw = handle.read()
+    pairs = read_signing_block(raw)
+    if not pairs:
+        return []
+
+    digests = set()
+    for ident in (SIG_ID_V2, SIG_ID_V3):
+        value = pairs.get(ident)
+        if not value:
+            continue
+        for der in extract_signer_certificates(value):
+            digests.add(hashlib.sha256(der).hexdigest())
+    return sorted(digests)
+
+
+def check_signatures(apk_path):
+    """Должны присутствовать схемы подписи v2 и v3."""
+    errors = []
+    with open(apk_path, "rb") as handle:
+        raw = handle.read()
+
+    pairs = read_signing_block(raw)
+    if pairs is None:
+        return [
+            "нет APK Signing Block — подпись только v1; Android 15 отказывает "
+            "в запуске такого APK"
+        ]
+
+    if SIG_ID_V2 not in pairs:
         errors.append("нет подписи схемы v2 (нужна для Android 7+)")
-    if SIG_ID_V3 not in ids:
+    if SIG_ID_V3 not in pairs:
         errors.append("нет подписи схемы v3 (нужна для Android 9+)")
+    return errors
+
+
+def check_signer_identity(apk_path, expected_sha256):
+    """Отпечаток сертификата подписи совпадает с ожидаемым.
+
+    RuStore сопоставляет обновление с приложением по applicationId И ключу
+    подписи. Если собрать APK временным ключом (секрет с .keystore не задан),
+    приложение установится с нуля, но обновление поверх опубликованной версии
+    система не поставит — модерация увидит «другой ключ».
+    """
+    errors = []
+    digests = read_signer_sha256(apk_path)
+    if digests:
+        print("сертификат подписи SHA-256: %s" % ", ".join(digests))
+    else:
+        # Отсутствие отпечатка уже отловлено check_signatures.
+        return errors
+
+    expected = [
+        part.strip().replace(":", "").replace(" ", "").lower()
+        for part in (expected_sha256 or "").replace(";", ",").split(",")
+        if part.strip()
+    ]
+    if not expected:
+        print(
+            "::notice::ожидаемый отпечаток не задан — сверьте значение выше с "
+            "подписью опубликованной версии в консоли RuStore; чтобы проверка "
+            "выполнялась автоматически, задайте секрет "
+            "ANDROID_SIGNING_CERT_SHA256"
+        )
+        return errors
+
+    if not any(digest in expected for digest in digests):
+        errors.append(
+            "ключ подписи не совпадает с ожидаемым: APK подписан %s, а ожидался "
+            "%s. RuStore отклонит обновление — проверьте секреты "
+            "ANDROID_KEYSTORE_BASE64/ANDROID_KEYSTORE_PASSWORD"
+            % (", ".join(digests), ", ".join(expected))
+        )
     return errors
 
 
@@ -375,6 +492,13 @@ def main(argv=None):
     parser.add_argument(
         "--game-project", default="game.project", help="путь к game.project"
     )
+    parser.add_argument(
+        "--expected-cert-sha256",
+        default=os.environ.get("ANDROID_SIGNING_CERT_SHA256", ""),
+        help="ожидаемый SHA-256 сертификата подписи (как apksigner --print-certs). "
+        "Несколько значений — через запятую. По умолчанию берётся из "
+        "ANDROID_SIGNING_CERT_SHA256; если не задано, отпечаток только печатается",
+    )
     args = parser.parse_args(argv)
 
     if not os.path.isfile(args.apk):
@@ -384,6 +508,7 @@ def main(argv=None):
     errors = (
         check_game_project(args.game_project)
         + build_apk_errors(args.apk)
+        + check_signer_identity(args.apk, args.expected_cert_sha256)
         + check_manifest(args.manifest, args.game_project)
     )
 
