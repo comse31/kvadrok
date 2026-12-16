@@ -35,6 +35,9 @@ M.KEY_ROUNDS = "extra_rounds"
 --- Ключ, под которым лежит выбранная тема оформления ("dark" или "light").
 M.KEY_THEME = "theme"
 
+--- Ключ, под которым лежат накопленные комбо-баллы.
+M.KEY_COMBO = "combo"
+
 --- Кэш абсолютного пути: sys.get_save_file() создаёт каталог, поэтому
 --- вызываем его один раз за запуск.
 local cached_path
@@ -152,6 +155,27 @@ function M.save_theme(theme)
 	end
 	local data = M.load()
 	data[M.KEY_THEME] = theme
+	return M.save(data)
+end
+
+--- Читает накопленные комбо-баллы. Возвращает 0, если их ещё нет.
+function M.load_combo()
+	local data = M.load()
+	local value = data[M.KEY_COMBO]
+	if type(value) == "number" and value > 0 then
+		return math.floor(value)
+	end
+	return 0
+end
+
+--- Записывает накопленные комбо-баллы, сохраняя остальной прогресс.
+function M.save_combo(combo)
+	combo = math.floor(tonumber(combo) or 0)
+	if combo < 0 then
+		combo = 0
+	end
+	local data = M.load()
+	data[M.KEY_COMBO] = combo
 	return M.save(data)
 end
 

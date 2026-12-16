@@ -230,6 +230,54 @@ function M.rotate_cells(cells, steps)
 	return out
 end
 
+--- Зеркалит набор клеток: "horizontal" — отражение по вертикальной оси
+--- (меняет левое и правое местами), "vertical" — по горизонтальной оси
+--- (меняет верх и низ местами). Возвращает новый нормализованный набор.
+function M.mirror_cells(cells, axis)
+	local w, h = M.cells_size(cells)
+	local out = {}
+	for i = 1, #cells do
+		if axis == "horizontal" then
+			out[i] = { w - 1 - cells[i][1], cells[i][2] }
+		else
+			out[i] = { cells[i][1], h - 1 - cells[i][2] }
+		end
+	end
+	return normalize(out)
+end
+
+--- Зеркалит деталь (форма и габариты), сохраняя цвет и позицию.
+--- Исходная таблица детали не меняется.
+function M.mirror_piece(piece, axis)
+	local cells = M.mirror_cells(piece.cells, axis)
+	local w, h = M.cells_size(cells)
+	return {
+		cells = cells,
+		w = w,
+		h = h,
+		color = piece.color,
+		x = piece.x,
+		y = piece.y,
+	}
+end
+
+--- Сколько комбо-баллов начисляется за одновременное складывание линий.
+--- За одну линию комбо нет, за каждую дополнительную одновременную линию
+--- (ряд/столбец) — один балл: 2 линии = 1 комбо, 3 линии = 2 комбо и т.д.
+function M.combo_gain(rows, cols)
+	local n = 0
+	if rows then
+		for _ in pairs(rows) do n = n + 1 end
+	end
+	if cols then
+		for _ in pairs(cols) do n = n + 1 end
+	end
+	if n <= 1 then
+		return 0
+	end
+	return n - 1
+end
+
 --- Поворачивает деталь по часовой стрелке на steps * 90°, сохраняя цвет и
 --- текущую позицию. Возвращает новую таблицу детали (исходная не меняется).
 function M.rotate_piece(piece, steps)
