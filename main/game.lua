@@ -258,6 +258,7 @@ function M.mirror_piece(piece, axis)
 		color = piece.color,
 		x = piece.x,
 		y = piece.y,
+		is_gold_figure = piece.is_gold_figure,
 	}
 end
 
@@ -290,6 +291,7 @@ function M.rotate_piece(piece, steps)
 		color = piece.color,
 		x = piece.x,
 		y = piece.y,
+		is_gold_figure = piece.is_gold_figure,
 	}
 end
 
@@ -376,6 +378,17 @@ function M.random_piece()
 	end
 
 	return { cells = cells, w = w, h = h, color = shape.color }
+end
+
+--- Создаёт золотую фигуру из 2 кубиков (домик: два кубика рядом).
+--- Эта фигура появляется в стартовом квадрате при выполнении условий бонусной функции.
+--- При установке этой фигуры происходит взрыв в радиусе 4 кубиков.
+function M.create_gold_figure()
+	-- Фигура из 2 золотых кубиков, расположенных горизонтально.
+	local cells = { { 0, 0 }, { 1, 0 } }
+	local w, h = 2, 1
+	-- Цвет 8 — золотой (используем отдельный цвет для золотой фигуры).
+	return { cells = cells, w = w, h = h, color = 8, is_gold_figure = true }
 end
 
 --- Свободны ли все клетки фигуры в данной позиции.
@@ -738,6 +751,27 @@ function M.fill_ratio(board)
 		return 1
 	end
 	return ratio
+end
+
+--- Вычисляет клетки, затронутые взрывом золотой фигуры.
+--- Взрыв происходит в радиусе radius кубиков от центра фигуры.
+--- Возвращает массив клеток { x, y, color } для анимации разлёта.
+--- Кубики разлетаются за границы поля, не считаясь убранными.
+function M.explosion_cells(board, center_x, center_y, radius)
+	local cells = {}
+	for y = 0, M.H - 1 do
+		for x = 0, M.W - 1 do
+			if board[y][x] ~= 0 then
+				local dx = x - center_x
+				local dy = y - center_y
+				local dist = math.sqrt(dx * dx + dy * dy)
+				if dist <= radius then
+					cells[#cells + 1] = { x = x, y = y, color = board[y][x] }
+				end
+			end
+		end
+	end
+	return cells
 end
 
 return M
