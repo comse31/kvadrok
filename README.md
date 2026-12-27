@@ -148,6 +148,9 @@ K кубиков»** — сколько кубиков уже убрано с п
   - `resources.arsc` без сжатия и выровнен под 4 байта (Android 11+);
   - есть `classes.dex`, `AndroidManifest.xml` и launcher-activity;
   - есть adaptive icon в `res/mipmap-anydpi-v26/` и растровые `mipmap`;
+  - отображаемое имя на устройстве — **«Квадрок»** (RuStore, п. 6.4):
+    `android:label` ссылается на `@string/app_name` (ресурс
+    `android/res/values/strings.xml`), а не на сырое имя проекта;
   - в [`game.project`](game.project) нет устаревших ключей, которые `bob`
     молча игнорирует;
   - `minSdkVersion`/`targetSdkVersion` в манифесте совпадают с `game.project`.
@@ -188,7 +191,8 @@ Android 15 — первая версия, где часть устройств (
 
 ```bash
 # всё сразу: 16 КБ в ZIP, ELF p_align, подписи v2/v3, resources.arsc,
-# classes.dex, launcher-activity, adaptive icon, устаревшие ключи game.project
+# classes.dex, launcher-activity, adaptive icon, @string/app_name = «Квадрок»,
+# устаревшие ключи game.project
 python3 tools/check_apk.py dist/android/kvadrok/kvadrok.apk \
     --manifest dist/android/kvadrok/AndroidManifest.xml \
     --game-project game.project
@@ -224,15 +228,17 @@ nginx без отдельного тома.
 | --- | --- | --- | --- |
 | `applicationId` | `android.package` в [`game.project`](game.project) | `com.comse31.kvadrok` | **Нет** — иначе это будет другое приложение |
 | Ключ подписи | секреты `ANDROID_KEYSTORE_BASE64` / `ANDROID_KEYSTORE_PASSWORD` | тот же `.keystore`, alias `kvadrok` | **Нет** — APK с другим ключом RuStore отклонит |
-| `versionCode` | `android.version_code` в [`game.project`](game.project) | **4** (были `1`, `2`, `3`) | **Да**, строго больше опубликованного |
-| `versionName` | `project.version` в [`game.project`](game.project) | **1.3** | Да, для читаемого номера версии |
+| `versionCode` | `android.version_code` в [`game.project`](game.project) | **5** (были `1`, `2`, `3`, `4`) | **Да**, строго больше опубликованного |
+| `versionName` | `project.version` в [`game.project`](game.project) | **1.4** | Да, для читаемого номера версии |
+| `project.title` | `project.title` в [`game.project`](game.project) | `kvadrok` | **Нет** — от него зависят имена файлов движка (`kvadrok.wasm`), папка HTML5-бандла, пути CI, nginx и артефакты |
+| Отображаемое имя | [`android/bundle_resources/android/res/values/strings.xml`](android/bundle_resources/android/res/values/strings.xml) | `Квадрок` | **Нет** — должно совпадать с названием на витрине RuStore (п. 6.4) |
 
 Порядок действий:
 
 1. **Поднять версию.** `android.version_code` увеличивается на 1 от значения,
    с которым ушла предыдущая загрузка. Текущая сборка уже помечена
-   `version_code = 4` и `version = 1.3`; перед каждым следующим релизом номер
-   увеличивается снова. Если в консоли RuStore у последней версии код больше 4,
+   `version_code = 5` и `version = 1.4`; перед каждым следующим релизом номер
+   увеличивается снова. Если в консоли RuStore у последней версии код больше 5,
    поставьте значение на единицу больше него — фактический код виден в консоли.
 2. **Собрать подписанный APK.** Push в `main` запускает
    [`deploy-master.yml`](.github/workflows/deploy-master.yml); APK лежит в
@@ -304,7 +310,9 @@ python3 tools/check_apk.py dist/android/kvadrok/kvadrok.apk
 
 Что менять не нужно:
 
-- `applicationId` (`com.comse31.kvadrok`) и `main.title`;
+- `applicationId` (`com.comse31.kvadrok`) и `project.title` (`kvadrok` — от него
+  зависят имена файлов движка, папка HTML5-бандла и пути CI; отображаемое имя
+  на устройстве задаётся отдельно строкой `app_name`);
 - архитектуру APK — собирается только `arm64-android`, этого достаточно
   (см. [Почему APK только для arm64](#почему-apk-только-для-arm64));
 - `minimum_sdk_version = 26` и `target_sdk_version = 35`, если консоль не
@@ -443,10 +451,19 @@ docker cp dist/web/kvadrok/max-embed-test.html kvadrok-max-test:/usr/share/nginx
   ничего (нет модуля `html5`), поэтому код игры остаётся общим для всех
   платформ.
 
-### Иконки приложения
+### Иконки и название приложения
 
-Требования RuStore (п. 6.6) и Android предъявляют к иконкам разные, но
-пересекающиеся условия, поэтому иконок несколько наборов:
+Требования RuStore (п. 6.4, 6.6) и Android предъявляют к иконкам и названию
+разные, но пересекающиеся условия:
+
+- **Название** на устройстве берётся из `android:label`, а тот ссылается на
+  строковый ресурс `@string/app_name` ([`android/bundle_resources/android/res/values/strings.xml`](android/bundle_resources/android/res/values/strings.xml)):
+  `app_name = Квадрок`. Так название в лаунчере и «Настройках» совпадает с
+  публичным названием на витрине RuStore (п. 6.4). `project.title` остаётся
+  `kvadrok` — от него зависят имена файлов движка и пути CI; в веб-версии
+  `<title>` страницы задан непосредственно в [`web/engine_template.html`](web/engine_template.html)
+  («Квадрок»).
+- Для иконок используется несколько наборов:
 
 | Файл | Размер | Где используется |
 | --- | --- | --- |
@@ -514,8 +531,8 @@ base64 -w0 kvadrok.keystore   # → ANDROID_KEYSTORE_BASE64
 
 | Файл | Назначение |
 | --- | --- |
-| [`android/AndroidManifest.xml`](android/AndroidManifest.xml) | Кастомный шаблон манифеста Defold (взят из `builtins/manifests/android/AndroidManifest.xml`). Отличие только в иконке: `@mipmap/ic_launcher` и `@mipmap/ic_launcher_round` вместо `@drawable/icon`, чтобы работал adaptive icon. Подключается ключом `android.manifest`. |
-| [`android/bundle_resources/`](android/bundle_resources) | Android-ресурсы, которые `bob` копирует в APK как есть (`project.bundle_resources`): adaptive icon `res/mipmap-anydpi-v26/ic_launcher*.xml` плюс слой `drawable/ic_launcher_foreground.png` и `drawable/ic_launcher_background.png`, а также растровые `res/mipmap-*/ic_launcher*.png` для Android 7 и ниже. |
+| [`android/AndroidManifest.xml`](android/AndroidManifest.xml) | Кастомный шаблон манифеста Defold (взят из `builtins/manifests/android/AndroidManifest.xml`). Отличия: иконки `@mipmap/ic_launcher` и `@mipmap/ic_launcher_round` вместо `@drawable/icon` (чтобы работал adaptive icon) и `android:label="@string/app_name"` вместо `{{project.title}}` (название на устройстве — «Квадрок», как на витрине RuStore, п. 6.4). Подключается ключом `android.manifest`. |
+| [`android/bundle_resources/`](android/bundle_resources) | Android-ресурсы, которые `bob` копирует в APK как есть (`project.bundle_resources`): adaptive icon `res/mipmap-anydpi-v26/ic_launcher*.xml` плюс слой `drawable/ic_launcher_foreground.png` и `drawable/ic_launcher_background.png`, растровые `res/mipmap-*/ic_launcher*.png` для Android 7 и ниже, а также `res/values/strings.xml` со строкой `app_name = Квадрок`. |
 | [`store/icon_512x512.png`](store/icon_512x512.png) | Иконка для карточки RuStore: 512×512, PNG без альфы, фон по всей площади (требование п. 6.6). Загружается вручную в консоли. |
 | [`main/game.lua`](main/game.lua) | Чистая игровая логика: уровни поля и смена уровня (`M.set_field_size()`, `M.next_field_size()`), стартовый квадрат 4×4/5×5, тетромино/пентамино, квантизация позиции, проверка опоры, удаление заполненных рядов и столбцов, подсчёт доли заполнения поля (`M.fill_ratio()`). Не зависит от движка. |
 | [`main/progress.lua`](main/progress.lua) | Сохранение прогресса игрока на устройстве через `sys.save`/`sys.load` по пути из `sys.get_save_file` (файл приложения на десктопе и мобильных, IndexedDB в HTML5). |
@@ -741,6 +758,10 @@ GUI-боксами — по одному на клетку, но уже не з�
   `com.dynamo.android.DefoldActivity`;
 - нет adaptive icon (`res/mipmap-anydpi-v26/ic_launcher*.xml`) или растровых
   `mipmap`-иконок;
+- отображаемое имя приложения не «Квадрок»: `android:label` ссылается не на
+  `@string/app_name` (сырое имя проекта) или в `resources.arsc` нет строки
+  «Квадрок» (RuStore, п. 6.4 — название на устройстве должно совпадать с
+  названием приложения на витрине);
 - в [`game.project`](game.project) есть устаревшие ключи, которые `bob` молча
   игнорирует (`min_sdk_version`, `icons`);
 - `minSdkVersion`/`targetSdkVersion` в собранном манифесте не совпадают с
@@ -811,7 +832,8 @@ docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
     --keystore /ks/kvadrok.keystore --keystore-pass /ks/kvadrok.pass \
     --keystore-alias kvadrok --key-pass /ks/kvadrok.pass \
     resolve build bundle
-# 4. те же проверки, что в CI (arm64, STORED+16 КБ, v2/v3, adaptive icon)
+# 4. те же проверки, что в CI (arm64, STORED+16 КБ, v2/v3, adaptive icon,
+#    @string/app_name = «Квадрок»)
 python3 tools/check_apk.py dist/android/kvadrok/kvadrok.apk
 
 # 5. nginx-образ и запуск

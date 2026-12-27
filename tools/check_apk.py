@@ -17,7 +17,9 @@
   * есть classes.dex, AndroidManifest.xml и launcher-activity;
   * есть adaptive icon (res/mipmap-anydpi-v26/ic_launcher*.xml) и растровые
     иконки mipmap;
-  * minSdkVersion/targetSdkVersion в манифесте совпадают с game.project.
+  * minSdkVersion/targetSdkVersion в манифесте совпадают с game.project;
+  * отображаемое имя приложения — «Квадрок» (RuStore, п. 6.4): манифест
+    ссылается на @string/app_name, а ресурс app_name содержит это название.
 
 Проверки не требуют aapt2/apksigner/zipalign: ZIP, AndroidManifest.xml и ELF
 читаются напрямую, поэтому скрипт работает на голом python3 (как на
@@ -380,6 +382,164 @@ def check_icons(apk_path):
     return errors
 
 
+# Типы значений в бинарном AndroidManifest (Res_value.dataType).
+TYPE_REFERENCE = 0x01
+TYPE_STRING = 0x03
+
+# Тип чанка пула строк в AXML / resources.arsc.
+CHUNK_STRING_POOL = 0x0001
+CHUNK_START_ELEMENT = 0x0102
+
+# Флаг UTF-8 пула строк (ResStringPool_header.flags).
+STRING_POOL_UTF8_FLAG = 1 << 8
+
+
+def read_string_pool(blob, offset):
+    """Строки из ResStringPool chunk по смещению offset (или [])."""
+    if offset + 28 > len(blob):
+        return []
+    chunk_type, header_size, chunk_size = struct.unpack_from("<HHI", blob, offset)
+    if chunk_type != CHUNK_STRING_POOL:
+        return []
+    string_count, _style_count, flags, strings_start = struct.unpack_from(
+        "<IIII", blob, offset + 8
+    )
+    if offset + 28 + string_count * 4 > len(blob):
+        return []
+    offsets = struct.unpack_from("<%dI" % string_count, blob, offset + 28)
+
+    utf8 = bool(flags & STRING_POOL_UTF8_FLAG)
+    pool = []
+    for index, string_offset in enumerate(offsets):
+        position = offset + strings_start + string_offset
+        if position >= offset + chunk_size:
+            pool.append("")
+            continue
+        if utf8:
+            # Длина в UTF-16 (1-2 байта), затем длина в байтах (1-2 байта).
+            for _ in range(2):
+                byte = blob[position]
+                position += 1
+                if byte & 0x80:
+                    position += 1
+            end = blob.find(b"\x00", position)
+            if end < 0 or end > offset + chunk_size:
+                end = offset + chunk_size
+            pool.append(blob[position:end].decode("utf-8", "replace"))
+        else:
+            if position + 2 > len(blob):
+                pool.append("")
+                continue
+            length = struct.unpack_from("<H", blob, position)[0]
+            position += 2
+            if length & 0x8000:
+                if position + 2 > len(blob):
+                    pool.append("")
+                    continue
+                length = ((length & 0x7FFF) << 16) | struct.unpack_from(
+                    "<H", blob, position
+                )[0]
+                position += 2
+            pool.append(
+                blob[position : position + length * 2].decode("utf-16-le", "replace")
+            )
+    return pool
+
+
+def read_manifest_labels(manifest_blob):
+    """Значения android:label из бинарного AndroidManifest.
+
+    Возвращает список пар (dataType, value): для TYPE_STRING value — строка
+    из пула, для TYPE_REFERENCE — id ресурса (например, @string/app_name).
+    """
+    pool = read_string_pool(manifest_blob, 8)
+    if not pool:
+        return []
+    labels = []
+    position = 8
+    while position + 8 <= len(manifest_blob):
+        chunk_type, header_size, chunk_size = struct.unpack_from(
+            "<HHI", manifest_blob, position
+        )
+        if chunk_size <= 0 or position + chunk_size > len(manifest_blob):
+            break
+        if chunk_type == CHUNK_START_ELEMENT and header_size >= 16:
+            ext = position + header_size
+            if ext + 20 <= position + chunk_size:
+                # ResXMLTree_attrExt: ns (4), name (4), attributeStart (2),
+                # attributeSize (2), attributeCount (2), ...
+                attr_start, attr_size, attr_count = struct.unpack_from(
+                    "<HHH", manifest_blob, ext + 8
+                )
+                attrs = ext + attr_start
+                for attr in range(attr_count):
+                    entry = attrs + attr * attr_size
+                    if entry + 20 > position + chunk_size:
+                        break
+                    # ResXMLTree_attribute: ns (4), name (4), rawValue (4),
+                    # typedValue: size (2), res0 (1), dataType (1), data (4).
+                    name_index = struct.unpack_from("<I", manifest_blob, entry + 4)[0]
+                    if name_index >= len(pool) or pool[name_index] != "label":
+                        continue
+                    data_type = manifest_blob[entry + 15]
+                    data = struct.unpack_from("<I", manifest_blob, entry + 16)[0]
+                    if data_type == TYPE_STRING and data < len(pool):
+                        labels.append((data_type, pool[data]))
+                    else:
+                        labels.append((data_type, data))
+        position += chunk_size
+    return labels
+
+
+def check_display_name(apk_path):
+    """Имя приложения на устройстве должно совпадать с витриной (RuStore, п. 6.4).
+
+    android:label в манифесте должен ссылаться на строковый ресурс
+    (обычно @string/app_name), а не на сырое имя проекта, и пул строк
+    resources.arsc должен содержать название «Квадрок».
+    """
+    errors = []
+    with zipfile.ZipFile(apk_path) as archive:
+        names = archive.namelist()
+        if "AndroidManifest.xml" not in names:
+            return errors
+        manifest = archive.read("AndroidManifest.xml")
+        arsc = archive.read("resources.arsc") if "resources.arsc" in names else b""
+
+    labels = read_manifest_labels(manifest)
+    if not labels:
+        errors.append(
+            "в AndroidManifest.xml не найден android:label — нельзя проверить "
+            "название приложения (RuStore, п. 6.4)"
+        )
+    for data_type, value in labels:
+        if data_type != TYPE_REFERENCE:
+            errors.append(
+                "android:label = %r — это сырая строка, а не @string/app_name: "
+                "название при установке не совпадёт с витриной (RuStore, п. 6.4)"
+                % (value,)
+            )
+
+    if not arsc:
+        errors.append("в APK нет resources.arsc — невозможно проверить %app_name")
+    else:
+        utf8_text = arsc.decode("utf-8", "ignore")
+        utf16_text = arsc.decode("utf-16-le", "ignore")
+        has_name = ("app_name" in utf8_text) or ("app_name" in utf16_text)
+        has_title = ("\u041a\u0432\u0430\u0434\u0440\u043e\u043a" in utf8_text) or (
+            "\u041a\u0432\u0430\u0434\u0440\u043e\u043a" in utf16_text
+        )
+        if not has_name:
+            errors.append("в resources.arsc нет строкового ресурса app_name")
+        if not has_title:
+            errors.append(
+                "в resources.arsc нет строки «\u041a\u0432\u0430\u0434\u0440\u043e\u043a»: "
+                "название на устройстве не совпадёт с витриной (RuStore, п. 6.4)"
+            )
+    return errors
+
+
+
 # Ключи game.project, которые bob НЕ читает. Они выглядят правдоподобно,
 # поэтому их легко добавить по ошибке, а эффекта нет: значение молча
 # игнорируется и подставляется default из meta.properties. Именно так
@@ -476,6 +636,7 @@ def build_apk_errors(apk_path):
             + check_resources_arsc(apk_path)
             + check_launchable(apk_path)
             + check_icons(apk_path)
+            + check_display_name(apk_path)
         )
     except zipfile.BadZipFile:
         return ["%s не является корректным ZIP/APK" % apk_path]
@@ -520,7 +681,7 @@ def main(argv=None):
     print(
         "APK прошёл проверки: arm64-v8a, STORED + выравнивание 16 КБ в ZIP, "
         "ELF p_align 16 КБ, подписи v2/v3, resources.arsc, classes.dex, "
-        "launcher-activity, adaptive icon"
+        "launcher-activity, adaptive icon, @string/app_name = «Квадрок»"
     )
     return 0
 

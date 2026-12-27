@@ -19,7 +19,7 @@
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:extractNativeLibs="{{android.extract_native_libs}}"
-        android:label="{{project.title}}" android:hasCode="true"
+        android:label="@string/app_name" android:hasCode="true"
         android:name="android.app.Application"
         android:enableOnBackInvokedCallback="true"
         android:debuggable="{{android.debuggable}}">
@@ -28,7 +28,7 @@
         <meta-data android:name="android.notch_support" android:value="true"/>
 
         <activity android:name="com.dynamo.android.DefoldActivity"
-                android:label="{{project.title}}"
+                android:label="@string/app_name"
                 android:configChanges="fontScale|keyboard|keyboardHidden|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
                 android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
                 android:screenOrientation="{{orientation-support}}"

@@ -291,6 +291,9 @@ jobs:
         #   * resources.arsc без сжатия и выровнен под 4 байта (Android 11+);
         #   * есть classes.dex, AndroidManifest.xml и launcher-activity;
         #   * иконки в mipmap и adaptive icon (mipmap-anydpi-v26);
+        #   * отображаемое имя приложения совпадает с витриной RuStore
+        #     (п. 6.4): манифест ссылается на @string/app_name, а ресурс
+        #     содержит «Квадрок»;
         #   * в game.project нет устаревших ключей вроде min_sdk_version,
         #     которые bob молча игнорирует;
         #   * minSdkVersion/targetSdkVersion совпадают с game.project.
@@ -400,8 +403,8 @@ jobs:
           )
           html = html.replace(badge, replacement, 1)
 
-          html = html.replace(f"<title>kvadrok {version}</title>",
-                              f"<title>kvadrok {label}</title>", 1)
+          html = html.replace(f"<title>Квадрок {version}</title>",
+                              f"<title>Квадрок {label}</title>", 1)
 
           # Ссылка «скачать для Android» — вверху экрана, отдельным фиксированным
           # элементом. Слева, а не справа: правый верхний угол сцены занят
